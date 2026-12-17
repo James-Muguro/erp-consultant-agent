@@ -75,6 +75,13 @@ class Settings(BaseSettings):
         default="https://integrate.api.nvidia.com/v1",
         description="NVIDIA NIM OpenAI-compatible API base URL",
     )
+    llm_provider_order: str = Field(
+        default="gemini,groq,openai,anthropic,nvidia",
+        description=(
+            "Comma-separated LLM provider order. Omit providers known to be "
+            "unavailable in a deployment, or set nvidia alone for an NVIDIA-only demo."
+        ),
+    )
 
     # ------------------------------------------------------------------ #
     # Model identifiers
@@ -524,19 +531,23 @@ class Settings(BaseSettings):
 
     @property
     def configured_llm_providers(self) -> List[str]:
-        """Ordered list of fully configured LLM providers."""
-        providers: List[str] = []
-        if self.gemini_api_key and self.gemini_model:
-            providers.append("gemini")
-        if self.groq_api_key and self.groq_model:
-            providers.append("groq")
-        if self.openai_api_key and self.openai_model:
-            providers.append("openai")
-        if self.anthropic_api_key and self.anthropic_model:
-            providers.append("anthropic")
-        if self.nvidia_api_key and self.nvidia_model:
-            providers.append("nvidia")
-        return providers
+        """Ordered list of fully configured providers enabled by configuration."""
+        configured = {
+            "gemini": bool(self.gemini_api_key and self.gemini_model),
+            "groq": bool(self.groq_api_key and self.groq_model),
+            "openai": bool(self.openai_api_key and self.openai_model),
+            "anthropic": bool(self.anthropic_api_key and self.anthropic_model),
+            "nvidia": bool(self.nvidia_api_key and self.nvidia_model),
+        }
+        return [
+            provider for provider in self.llm_provider_order_list
+            if configured[provider]
+        ]
+
+    @property
+    def llm_provider_order_list(self) -> List[str]:
+        """Normalized provider order used by non-streaming and streaming calls."""
+        return [provider.strip().lower() for provider in self.llm_provider_order.split(",")]
 
     @property
     def unconfigured_llm_providers(self) -> List[str]:
@@ -657,6 +668,22 @@ class Settings(BaseSettings):
                 "NVIDIA_BASE_URL must start with http:// or https://."
             )
         return normalized
+
+    @field_validator("llm_provider_order")
+    @classmethod
+    def _validate_llm_provider_order(cls, value: str) -> str:
+        providers = [provider.strip().lower() for provider in value.split(",")]
+        allowed = {"gemini", "groq", "openai", "anthropic", "nvidia"}
+        if (
+            not providers
+            or any(not provider or provider not in allowed for provider in providers)
+            or len(providers) != len(set(providers))
+        ):
+            raise ValueError(
+                "LLM_PROVIDER_ORDER must be a comma-separated list of unique "
+                "providers: gemini, groq, openai, anthropic, nvidia."
+            )
+        return ",".join(providers)
 
     @field_validator("email_provider")
     @classmethod
@@ -861,6 +888,7 @@ class Settings(BaseSettings):
                 "llm_total_seconds": self.llm_total_timeout_seconds,
                 "llm_retry_attempts": self.llm_retry_attempts,
             },
+            "provider_order": self.llm_provider_order_list,
             "concurrency": {
                 "llm_max_concurrent_calls": self.llm_max_concurrent_calls,
             },

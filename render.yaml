@@ -28,3 +28,5 @@ services:
         sync: false
       - key: NVIDIA_MODEL
         sync: false
+      - key: LLM_PROVIDER_ORDER
+        sync: false

@@ -43,6 +43,7 @@ import pytest
 
 from src.agents.requirements_agent import RequirementsAgent, requirements_agent
 from src.memory import agent_memory
+from src.utils.llm import AllProvidersFailedError
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +360,16 @@ class TestParsePipeline:
 # LLM failure handling
 # ---------------------------------------------------------------------------
 class TestLLMFailureHandling:
+    def test_provider_exhaustion_does_not_repeat_the_entire_fallback_chain(self, agent):
+        agent.model.generate_content.side_effect = AllProvidersFailedError(
+            "All configured LLM providers are currently unavailable"
+        )
+
+        with pytest.raises(AllProvidersFailedError):
+            agent._call_model_with_retry("prompt", {})
+
+        assert agent.model.generate_content.call_count == 1
+
     def test_retry_succeeds_after_transient_failure(
         self, agent, test_session_id, patched_sleep,
     ):

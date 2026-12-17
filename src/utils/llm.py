@@ -1,9 +1,10 @@
 """
 High-level LLM wrapper that returns a singleton LLM client.
 
-Fallback chain: Gemini (primary, free) -> Groq (secondary, free) ->
+Default fallback chain: Gemini (primary, free) -> Groq (secondary, free) ->
 OpenAI (tertiary, paid) -> Anthropic Claude (quaternary, paid) ->
-NVIDIA NIM. If every configured tier fails, generate_content raises
+NVIDIA NIM. LLM_PROVIDER_ORDER can change or restrict that order. If every
+enabled tier fails, generate_content raises
 RuntimeError rather than returning a fake successful-looking response -
 callers (every agent,
 plus the chat endpoint) already catch exceptions from this call and
@@ -41,19 +42,18 @@ Every successful call returns an LLMResponse with a uniform surface:
     .raw           provider-native response object, for callers that
                    need to dig into provider-specifics.
 """
-import functools
 import json
 import time
 from typing import Any, Dict, Iterator, Optional
 
 from src.utils.llm_client import LLMClient as GeminiLLMClient
-from openai import OpenAI
+from openai import OpenAI, Timeout
 from src.config.settings import settings
 from src.utils.resilience import call_with_retries, DEFAULT_RETRY_BASE_DELAY
 from src.utils.logger import get_logger
 
 try:
-    from anthropic import Anthropic
+    from anthropic import Anthropic, Timeout as AnthropicTimeout
     ANTHROPIC_AVAILABLE = True
 except ImportError:
     ANTHROPIC_AVAILABLE = False
@@ -101,6 +101,10 @@ class LLMResponse:
         self.model = model
         self.finish_reason = finish_reason
         self.raw = raw
+
+
+class AllProvidersFailedError(RuntimeError):
+    """Raised when every enabled provider in the configured order fails."""
 
 
 def _to_response(text: str, usage: Optional[dict] = None):
@@ -275,9 +279,7 @@ def _anthropic_usage(resp) -> Optional[dict]:
 
 
 class HybridLLMClient:
-    """Unified LLM client with a 5-tier fallback chain: Gemini, Groq,
-    OpenAI, Anthropic, NVIDIA. Raises RuntimeError if all tiers fail or are
-    unconfigured.
+    """Unified LLM client with a configurable provider fallback chain.
 
     A tier is configured only when BOTH its API credential and its
     environment-driven model setting are present."""
@@ -301,7 +303,15 @@ class HybridLLMClient:
 
         # Tier 2: Groq (free tier, OpenAI-compatible endpoint)
         self.groq_client = (
-            OpenAI(api_key=settings.groq_api_key, base_url="https://api.groq.com/openai/v1")
+            OpenAI(
+                api_key=settings.groq_api_key,
+                base_url="https://api.groq.com/openai/v1",
+                timeout=Timeout(
+                    timeout=settings.llm_call_timeout_seconds,
+                    connect=5.0,
+                ),
+                max_retries=0,
+            )
             if (settings.groq_api_key and settings.groq_model) else None
         )
         if self.groq_client:
@@ -309,7 +319,14 @@ class HybridLLMClient:
 
         # Tier 3: OpenAI
         self.openai_client = (
-            OpenAI(api_key=settings.openai_api_key)
+            OpenAI(
+                api_key=settings.openai_api_key,
+                timeout=Timeout(
+                    timeout=settings.llm_call_timeout_seconds,
+                    connect=5.0,
+                ),
+                max_retries=0,
+            )
             if (settings.openai_api_key and settings.openai_model) else None
         )
         if self.openai_client:
@@ -318,7 +335,14 @@ class HybridLLMClient:
         # Tier 4: Anthropic Claude
         self.anthropic_client = None
         if ANTHROPIC_AVAILABLE and settings.anthropic_api_key and settings.anthropic_model:
-            self.anthropic_client = Anthropic(api_key=settings.anthropic_api_key)
+            self.anthropic_client = Anthropic(
+                api_key=settings.anthropic_api_key,
+                timeout=AnthropicTimeout(
+                    timeout=settings.llm_call_timeout_seconds,
+                    connect=5.0,
+                ),
+                max_retries=0,
+            )
             logger.info("HybridLLM: Anthropic fallback client initialized")
 
         # Tier 5: NVIDIA NIM (OpenAI-compatible endpoint)
@@ -327,6 +351,11 @@ class HybridLLMClient:
             self.nvidia_client = OpenAI(
                 api_key=settings.nvidia_api_key,
                 base_url=settings.nvidia_base_url,
+                timeout=Timeout(
+                    timeout=settings.llm_call_timeout_seconds,
+                    connect=5.0,
+                ),
+                max_retries=0,
             )
             logger.info("HybridLLM: NVIDIA NIM fallback client initialized")
         elif settings.nvidia_api_key or settings.nvidia_model:
@@ -456,6 +485,86 @@ class HybridLLMClient:
                 model=getattr(response, "model", None),
             )
 
+    def _provider_client(self, provider: str):
+        if provider == "gemini":
+            return self.gemini if self.use_gemini else None
+        return getattr(self, f"{provider}_client", None)
+
+    def _generate_with_provider(
+        self,
+        provider: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+        response_schema,
+        generation_config: dict,
+        retry_kwargs: dict,
+    ) -> LLMResponse:
+        if provider == "gemini":
+            gemini_config = dict(generation_config)
+            gemini_config.pop("task", None)
+            gemini_config["model"] = settings.gemini_model
+            return self._normalize_gemini_response(
+                call_with_retries(
+                    self.gemini.generate_content,
+                    prompt,
+                    generation_config=gemini_config,
+                    **retry_kwargs,
+                ),
+                gemini_config,
+            )
+        if provider == "groq":
+            return call_with_retries(
+                _openai_compatible_call,
+                self.groq_client,
+                settings.groq_model,
+                prompt,
+                temperature,
+                min(max_tokens, _GROQ_MAX_OUTPUT_TOKENS_CAP),
+                response_schema,
+                provider="groq",
+                **retry_kwargs,
+            )
+        if provider == "openai":
+            return call_with_retries(
+                _openai_compatible_call,
+                self.openai_client,
+                settings.openai_model,
+                prompt,
+                temperature,
+                max_tokens,
+                response_schema,
+                provider="openai",
+                **retry_kwargs,
+            )
+        if provider == "anthropic":
+            return call_with_retries(
+                self._try_anthropic,
+                prompt,
+                max_tokens,
+                response_schema,
+                **retry_kwargs,
+            )
+        if provider == "nvidia":
+            nvidia_retry_kwargs = {
+                **retry_kwargs,
+                "total_timeout": min(
+                    retry_kwargs["total_timeout"],
+                    settings.llm_call_timeout_seconds,
+                ),
+            }
+            return call_with_retries(
+                _nvidia_compatible_call,
+                self.nvidia_client,
+                settings.nvidia_model,
+                prompt,
+                temperature,
+                max_tokens,
+                response_schema,
+                **nvidia_retry_kwargs,
+            )
+        raise ValueError(f"Unknown LLM provider: {provider}")
+
     @staticmethod
     def _looks_truncated_json(text: str) -> bool:
         """Cheap brace-balance check for JSON-like output. Returns True if
@@ -501,11 +610,9 @@ class HybridLLMClient:
         LLMResponse with `.text` populated, regardless of which tier
         succeeded - every agent relies on that being consistent.
 
-        Each tier gets up to settings.llm_retry_attempts attempts (with
-        exponential backoff) before falling through to the next tier, and
-        each individual attempt is bounded to settings.llm_call_timeout_seconds
-        - see src/utils/resilience.py for what that timeout does and
-        doesn't guarantee.
+        Providers are attempted in settings.llm_provider_order. NVIDIA's
+        retries share one per-provider timeout budget so a slow request does
+        not consume the full timeout repeatedly.
 
         Provider model identifiers come only from environment-backed
         settings (settings.<provider>_model); task profiles do not override
@@ -527,182 +634,57 @@ class HybridLLMClient:
         )
 
         failures: list[str] = []
+        overall_deadline = time.monotonic() + settings.llm_total_timeout_seconds
 
-        # -------- Tier 1: Gemini --------
-        if self.use_gemini and self.gemini:
-            gemini_model = settings.gemini_model
-            if not _is_configured_model(gemini_model):
+        for provider in settings.llm_provider_order_list:
+            provider_client = self._provider_client(provider)
+            if provider_client is None:
+                continue
+            remaining_budget = overall_deadline - time.monotonic()
+            if remaining_budget <= 0:
+                failures.append("LLM total timeout budget exhausted")
+                break
+            model = getattr(settings, f"{provider}_model")
+            if not _is_configured_model(model):
                 logger.warning(
-                    "HybridLLM: Gemini model is not configured; skipping "
-                    "Gemini tier."
+                    "HybridLLM: %s model is not configured; skipping tier.",
+                    provider.capitalize(),
                 )
-                failures.append("gemini: model not configured")
-            else:
-                start = time.time()
-                try:
-                    gemini_config = dict(generation_config)
-                    # `task` is a routing hint for this wrapper, not a Gemini
-                    # SDK parameter. The model is always the environment-driven
-                    # settings.gemini_model.
-                    gemini_config.pop("task", None)
-                    gemini_config["model"] = gemini_model
-                    resp = call_with_retries(
-                        self.gemini.generate_content,
-                        prompt,
-                        generation_config=gemini_config,
-                        **retry_kwargs,
-                    )
-                    normalized = self._normalize_gemini_response(resp, gemini_config)
-                    self._log_llm_call("gemini", start, normalized)
-                    return normalized
-                except Exception as e:
-                    logger.warning(
-                        f"HybridLLM: Gemini generation failed after retries, "
-                        f"trying Groq: {e}"
-                    )
-                    failures.append(f"gemini: {e}")
+                failures.append(f"{provider}: model not configured")
+                continue
 
-        # -------- Tier 2: Groq --------
-        if self.groq_client:
-            groq_model = settings.groq_model
-            if not _is_configured_model(groq_model):
-                logger.warning(
-                    "HybridLLM: Groq model is not configured; skipping "
-                    "Groq tier."
-                )
-                failures.append("groq: model not configured")
-            else:
-                start = time.time()
-                try:
-                    # Groq caps output far lower than Gemini/OpenAI. Clamp
-                    # rather than let the request 400 and burn the tier.
-                    groq_max_tokens = min(max_tokens, _GROQ_MAX_OUTPUT_TOKENS_CAP)
-                    groq_call = functools.partial(
-                        _openai_compatible_call, provider="groq"
-                    )
-                    resp = call_with_retries(
-                        groq_call,
-                        self.groq_client,
-                        groq_model,
-                        prompt,
-                        temperature,
-                        groq_max_tokens,
-                        response_schema,
+            start = time.time()
+            try:
+                response = self._generate_with_provider(
+                    provider,
+                    prompt,
+                    temperature,
+                    max_tokens,
+                    response_schema,
+                    generation_config,
+                    {
                         **retry_kwargs,
-                    )
-                    self._log_llm_call("groq", start, resp)
-                    return resp
-                except Exception as e:
-                    logger.warning(
-                        f"HybridLLM: Groq generation failed after retries, "
-                        f"trying OpenAI: {e}"
-                    )
-                    failures.append(f"groq: {e}")
-
-        # -------- Tier 3: OpenAI --------
-        if self.openai_client:
-            openai_model = settings.openai_model
-            if not _is_configured_model(openai_model):
-                logger.warning(
-                    "HybridLLM: OpenAI model is not configured; skipping "
-                    "OpenAI tier."
+                        "total_timeout": remaining_budget,
+                    },
                 )
-                failures.append("openai: model not configured")
-            else:
-                start = time.time()
-                try:
-                    openai_call = functools.partial(
-                        _openai_compatible_call, provider="openai"
-                    )
-                    resp = call_with_retries(
-                        openai_call,
-                        self.openai_client,
-                        openai_model,
-                        prompt,
-                        temperature,
-                        max_tokens,
-                        response_schema,
-                        **retry_kwargs,
-                    )
-                    self._log_llm_call("openai", start, resp)
-                    return resp
-                except Exception as e:
-                    logger.warning(
-                        f"HybridLLM: OpenAI generation failed after retries, "
-                        f"trying Anthropic: {e}"
-                    )
-                    failures.append(f"openai: {e}")
-
-        # -------- Tier 4: Anthropic --------
-        if self.anthropic_client:
-            anthropic_model = settings.anthropic_model
-            if not _is_configured_model(anthropic_model):
+                self._log_llm_call(provider, start, response)
+                return response
+            except Exception as error:
+                safe_error = _safe_provider_error(error, provider)
                 logger.warning(
-                    "HybridLLM: Anthropic model is not configured; skipping "
-                    "Anthropic tier."
+                    "HybridLLM: %s generation failed after retries: %s",
+                    provider.capitalize(),
+                    safe_error,
                 )
-                failures.append("anthropic: model not configured")
-            else:
-                start = time.time()
-                try:
-                    # Model is read from settings.anthropic_model inside
-                    # _try_anthropic; no override is passed in.
-                    resp = call_with_retries(
-                        self._try_anthropic,
-                        prompt,
-                        max_tokens,
-                        response_schema,
-                        **retry_kwargs,
-                    )
-                    self._log_llm_call("anthropic", start, resp)
-                    return resp
-                except Exception as e:
-                    logger.error(
-                        f"HybridLLM: Anthropic generation failed after retries: {e}"
-                    )
-                    failures.append(f"anthropic: {e}")
-
-        # -------- Tier 5: NVIDIA NIM --------
-        if self.nvidia_client:
-            nvidia_model = settings.nvidia_model
-            if not _is_configured_model(nvidia_model):
-                logger.warning(
-                    "HybridLLM: NVIDIA model is not configured; skipping "
-                    "NVIDIA tier."
-                )
-                failures.append("nvidia: model not configured")
-            else:
-                start = time.time()
-                try:
-                    resp = call_with_retries(
-                        _nvidia_compatible_call,
-                        self.nvidia_client,
-                        nvidia_model,
-                        prompt,
-                        temperature,
-                        max_tokens,
-                        response_schema,
-                        **retry_kwargs,
-                    )
-                    self._log_llm_call("nvidia", start, resp)
-                    return resp
-                except Exception as e:
-                    logger.error(
-                        "HybridLLM: NVIDIA generation failed after retries: %s",
-                        _safe_provider_error(e, "nvidia"),
-                    )
-                    failures.append(
-                        f"nvidia: {_safe_provider_error(e, 'nvidia')}"
-                    )
+                failures.append(f"{provider}: {safe_error}")
 
         logger.error("HybridLLM: No LLM backend succeeded")
         # Real failure, not a synthetic success. Callers catch this and
         # execute their knowledge-base / non-LLM fallback path. Diagnostics
         # list which tiers failed and why, without exposing secrets.
-        raise RuntimeError(
-            "All configured LLM providers are currently unavailable "
-            "(Gemini, Groq, OpenAI, Anthropic, and NVIDIA all failed or are not "
-            "configured). Failures: " + ("; ".join(failures) if failures else "none")
+        raise AllProvidersFailedError(
+            "All configured LLM providers are currently unavailable. Failures: "
+            + ("; ".join(failures) if failures else "none")
         )
 
     # ------------------------------------------------------------------ #
@@ -779,23 +761,24 @@ class HybridLLMClient:
                     raise
                 raise _TierFailedBeforeFirstChunk(e)
 
-        def _run_tier_with_retry(make_source, tier_label):
+        def _run_tier_with_retry(make_source, tier_label, max_attempts=None):
             """Retries a tier's stream-start (not a mid-stream failure -
             those still can't be retried transparently). make_source is a
             zero-arg callable that creates a fresh generator each call,
             since a generator that already raised can't be re-iterated."""
             last_exc = None
-            for attempt in range(settings.llm_retry_attempts):
+            attempts = max_attempts or settings.llm_retry_attempts
+            for attempt in range(attempts):
                 try:
                     yield from _run(make_source(), tier_label)
                     return
                 except _TierFailedBeforeFirstChunk as e:
                     last_exc = e
-                    if attempt < settings.llm_retry_attempts - 1:
+                    if attempt < attempts - 1:
                         delay = DEFAULT_RETRY_BASE_DELAY * (2 ** attempt)
                         logger.warning(
                             f"HybridLLM: {tier_label} stream failed to start "
-                            f"(attempt {attempt + 1}/{settings.llm_retry_attempts}): "
+                            f"(attempt {attempt + 1}/{attempts}): "
                             f"{e.__cause__}. Retrying in {delay:.1f}s"
                         )
                         time.sleep(delay)
@@ -803,138 +786,63 @@ class HybridLLMClient:
 
         failures: list[str] = []
 
-        if self.use_gemini and self.gemini:
-            gemini_model = settings.gemini_model
-            if not _is_configured_model(gemini_model):
+        for provider in settings.llm_provider_order_list:
+            provider_client = self._provider_client(provider)
+            if provider_client is None:
+                continue
+            model = getattr(settings, f"{provider}_model")
+            if not _is_configured_model(model):
                 logger.warning(
-                    "HybridLLM: Gemini model is not configured; skipping "
-                    "Gemini stream tier."
+                    "HybridLLM: %s model is not configured; skipping stream tier.",
+                    provider.capitalize(),
                 )
-                failures.append("gemini: model not configured")
-            else:
-                try:
-                    gemini_config = dict(generation_config)
-                    gemini_config.pop("task", None)
-                    gemini_config["model"] = gemini_model
-                    yield from _run_tier_with_retry(
-                        lambda: self.gemini.generate_content_stream(prompt, gemini_config),
-                        "Gemini",
-                    )
-                    return
-                except _TierFailedBeforeFirstChunk as e:
-                    logger.warning(
-                        f"HybridLLM: Gemini stream failed after retries, trying "
-                        f"Groq: {e.__cause__}"
-                    )
-                    failures.append(f"gemini: {e.__cause__}")
+                failures.append(f"{provider}: model not configured")
+                continue
 
-        if self.groq_client:
-            groq_model = settings.groq_model
-            if not _is_configured_model(groq_model):
-                logger.warning(
-                    "HybridLLM: Groq model is not configured; skipping "
-                    "Groq stream tier."
+            if provider == "gemini":
+                gemini_config = dict(generation_config)
+                gemini_config.pop("task", None)
+                gemini_config["model"] = model
+                make_source = lambda: self.gemini.generate_content_stream(
+                    prompt, gemini_config
                 )
-                failures.append("groq: model not configured")
+            elif provider == "groq":
+                make_source = lambda: _openai_compatible_stream(
+                    self.groq_client,
+                    model,
+                    prompt,
+                    temperature,
+                    min(max_tokens, _GROQ_MAX_OUTPUT_TOKENS_CAP),
+                )
+            elif provider in ("openai", "nvidia"):
+                make_source = lambda: _openai_compatible_stream(
+                    provider_client, model, prompt, temperature, max_tokens
+                )
             else:
-                try:
-                    groq_max_tokens = min(max_tokens, _GROQ_MAX_OUTPUT_TOKENS_CAP)
-                    yield from _run_tier_with_retry(
-                        lambda: _openai_compatible_stream(
-                            self.groq_client, groq_model, prompt, temperature,
-                            groq_max_tokens,
-                        ),
-                        "Groq",
-                    )
-                    return
-                except _TierFailedBeforeFirstChunk as e:
-                    logger.warning(
-                        f"HybridLLM: Groq stream failed after retries, trying "
-                        f"OpenAI: {e.__cause__}"
-                    )
-                    failures.append(f"groq: {e.__cause__}")
+                make_source = lambda: self._try_anthropic_stream(prompt, max_tokens)
 
-        if self.openai_client:
-            openai_model = settings.openai_model
-            if not _is_configured_model(openai_model):
-                logger.warning(
-                    "HybridLLM: OpenAI model is not configured; skipping "
-                    "OpenAI stream tier."
+            provider_label = provider.capitalize()
+            try:
+                yield from _run_tier_with_retry(
+                    make_source,
+                    provider_label,
+                    max_attempts=1 if provider == "nvidia" else None,
                 )
-                failures.append("openai: model not configured")
-            else:
-                try:
-                    yield from _run_tier_with_retry(
-                        lambda: _openai_compatible_stream(
-                            self.openai_client, openai_model, prompt, temperature,
-                            max_tokens,
-                        ),
-                        "OpenAI",
-                    )
-                    return
-                except _TierFailedBeforeFirstChunk as e:
-                    logger.warning(
-                        f"HybridLLM: OpenAI stream failed after retries, trying "
-                        f"Anthropic: {e.__cause__}"
-                    )
-                    failures.append(f"openai: {e.__cause__}")
-
-        if self.anthropic_client:
-            anthropic_model = settings.anthropic_model
-            if not _is_configured_model(anthropic_model):
+                return
+            except _TierFailedBeforeFirstChunk as error:
+                safe_error = _safe_provider_error(error.__cause__, provider)
                 logger.warning(
-                    "HybridLLM: Anthropic model is not configured; skipping "
-                    "Anthropic stream tier."
+                    "HybridLLM: %s stream failed before first chunk: %s",
+                    provider_label,
+                    safe_error,
                 )
-                failures.append("anthropic: model not configured")
-            else:
-                try:
-                    # Model is read from settings.anthropic_model inside
-                    # _try_anthropic_stream; no override is passed in.
-                    yield from _run_tier_with_retry(
-                        lambda: self._try_anthropic_stream(prompt, max_tokens),
-                        "Anthropic",
-                    )
-                    return
-                except _TierFailedBeforeFirstChunk as e:
-                    logger.error(
-                        f"HybridLLM: Anthropic stream failed after retries: "
-                        f"{e.__cause__}"
-                    )
-                    failures.append(f"anthropic: {e.__cause__}")
-
-        if self.nvidia_client:
-            nvidia_model = settings.nvidia_model
-            if not _is_configured_model(nvidia_model):
-                logger.warning(
-                    "HybridLLM: NVIDIA model is not configured; skipping "
-                    "NVIDIA stream tier."
-                )
-                failures.append("nvidia: model not configured")
-            else:
-                try:
-                    yield from _run_tier_with_retry(
-                        lambda: _nvidia_compatible_stream(
-                            self.nvidia_client, nvidia_model, prompt, temperature,
-                            max_tokens,
-                        ),
-                        "NVIDIA",
-                    )
-                    return
-                except _TierFailedBeforeFirstChunk as e:
-                    error = _safe_provider_error(e.__cause__, "nvidia")
-                    logger.error(
-                        "HybridLLM: NVIDIA stream failed after retries: %s",
-                        error,
-                    )
-                    failures.append(f"nvidia: {error}")
+                failures.append(f"{provider}: {safe_error}")
 
         logger.error("HybridLLM: No LLM backend succeeded (streaming)")
         # Real failure - never yield a synthetic or empty "success".
         raise RuntimeError(
-            "All configured LLM providers are currently unavailable "
-            "(Gemini, Groq, OpenAI, Anthropic, and NVIDIA all failed or are not "
-            "configured). Failures: " + ("; ".join(failures) if failures else "none")
+            "All configured LLM providers are currently unavailable. Failures: "
+            + ("; ".join(failures) if failures else "none")
         )
 
 

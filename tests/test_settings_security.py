@@ -241,6 +241,16 @@ class TestProviderConfiguration:
             "gemini", "groq", "openai", "anthropic", "nvidia",
         ]
 
+    def test_provider_order_can_restrict_a_demo_to_nvidia(self, env, monkeypatch):
+        env()
+        monkeypatch.setenv("NVIDIA_API_KEY", "fake-nvidia")
+        monkeypatch.setenv("NVIDIA_MODEL", "nvidia/test-model")
+        monkeypatch.setenv("LLM_PROVIDER_ORDER", "nvidia")
+
+        settings = _settings()
+
+        assert settings.configured_llm_providers == ["nvidia"]
+
     def test_accepts_nvidia_only(self, env, monkeypatch):
         env()
         for key in (

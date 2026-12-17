@@ -1,7 +1,7 @@
 """
-Unit tests for the email abstraction and its Gmail SMTP provider.
+Unit tests for the email abstraction and its generic SMTP provider.
 
-Scope: only `src.email.service` and `src.email.gmail_smtp`. No network
+Scope: only `src.email.service` and `src.email.smtp_provider`. No network
 access, no real credentials, no app, no DB. `smtplib.SMTP` and
 `smtplib.SMTP_SSL` are mocked in every provider test.
 
@@ -13,7 +13,7 @@ Coverage:
         - the default provider is used when none is installed
         - `reset_email_provider` restores the default
 
-    Provider (`send_via_gmail_smtp`)
+    Provider (`send_via_smtp`)
         - builds a message with the configured From, and the passed
           To, Subject, and body
         - the body content round-trips (including UTF-8)
@@ -49,7 +49,7 @@ from src.email import (
     send_email,
     set_email_provider,
 )
-from src.email import gmail_smtp
+from src.email import smtp_provider
 
 
 # ---------------------------------------------------------------------------
@@ -187,12 +187,12 @@ class TestSendEmailValidation:
 # ---------------------------------------------------------------------------
 # Provider: message construction
 # ---------------------------------------------------------------------------
-class TestGmailProviderMessage:
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+class TestSmtpProviderMessage:
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_sets_from_to_subject_and_body(self, mock_smtp_cls, smtp_settings):
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Test subject", "Test body"
         )
 
@@ -203,14 +203,14 @@ class TestGmailProviderMessage:
         assert message.get_content_type() == "text/plain"
         assert message.get_content().strip() == "Test body"
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_utf8_body_round_trips(self, mock_smtp_cls, smtp_settings):
         """Non-ASCII body content must round-trip. The provider must
         never silently mangle a body that will sometimes contain
         account names, timestamps, or links with query parameters."""
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Subject", "Voilà — code ☕ 123456"
         )
 
@@ -218,14 +218,14 @@ class TestGmailProviderMessage:
         assert "☕" in message.get_content()
         assert "123456" in message.get_content()
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_utf8_subject_is_encoded_not_crashed(self, mock_smtp_cls, smtp_settings):
         """A non-ASCII subject must serialize without raising. The exact
         encoding is policy-dependent; the invariant is that the message
         serializes cleanly and the ASCII-safe portion survives."""
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Café résumé", "Body"
         )
 
@@ -239,12 +239,12 @@ class TestGmailProviderMessage:
 # ---------------------------------------------------------------------------
 # Provider: transport
 # ---------------------------------------------------------------------------
-class TestGmailProviderTransport:
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+class TestSmtpProviderTransport:
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_tls_branch_uses_smtp_and_starttls(self, mock_smtp_cls, smtp_settings):
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Subject", "Body"
         )
 
@@ -254,7 +254,7 @@ class TestGmailProviderTransport:
         instance.ehlo.assert_called()
         instance.starttls.assert_called_once()
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_ssl_branch_uses_smtp_ssl(
         self, mock_smtp_cls, smtp_settings, monkeypatch
     ):
@@ -263,9 +263,9 @@ class TestGmailProviderTransport:
         monkeypatch.setattr(settings, "smtp_port", 465)
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        with patch("src.email.gmail_smtp.smtplib.SMTP_SSL") as mock_ssl_cls:
+        with patch("src.email.smtp_provider.smtplib.SMTP_SSL") as mock_ssl_cls:
             ssl_instance = _install_smtp_mock(mock_ssl_cls)
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Body"
             )
 
@@ -275,11 +275,11 @@ class TestGmailProviderTransport:
         ssl_instance.starttls.assert_not_called()
         ssl_instance.send_message.assert_called_once()
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_login_uses_configured_credentials(self, mock_smtp_cls, smtp_settings):
         instance = _install_smtp_mock(mock_smtp_cls)
 
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Subject", "Body"
         )
 
@@ -287,11 +287,11 @@ class TestGmailProviderTransport:
             "sender@example.com", "app-password-secret"
         )
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_success_returns_normally(self, mock_smtp_cls, smtp_settings):
         _install_smtp_mock(mock_smtp_cls)
         # Should not raise.
-        gmail_smtp.send_via_gmail_smtp(
+        smtp_provider.send_via_smtp(
             "recipient@example.com", "Subject", "Body"
         )
 
@@ -299,8 +299,8 @@ class TestGmailProviderTransport:
 # ---------------------------------------------------------------------------
 # Provider: error conversion
 # ---------------------------------------------------------------------------
-class TestGmailProviderErrors:
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+class TestSmtpProviderErrors:
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_smtp_exception_converted_to_delivery_error(
         self, mock_smtp_cls, smtp_settings
     ):
@@ -310,22 +310,22 @@ class TestGmailProviderErrors:
         )
 
         with pytest.raises(EmailDeliveryError):
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Body"
             )
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_oserror_converted_to_delivery_error(
         self, mock_smtp_cls, smtp_settings
     ):
         mock_smtp_cls.side_effect = OSError("connection refused by peer")
 
         with pytest.raises(EmailDeliveryError):
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Body"
             )
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_password_never_in_exception_text(
         self, mock_smtp_cls, smtp_settings
     ):
@@ -335,7 +335,7 @@ class TestGmailProviderErrors:
         )
 
         with pytest.raises(EmailDeliveryError) as exc_info:
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Body"
             )
 
@@ -344,7 +344,7 @@ class TestGmailProviderErrors:
         # And the provider's response text is not surfaced either.
         assert "authentication failed" not in text
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_smtp_response_text_never_in_exception(
         self, mock_smtp_cls, smtp_settings
     ):
@@ -354,7 +354,7 @@ class TestGmailProviderErrors:
         )
 
         with pytest.raises(EmailDeliveryError) as exc_info:
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Body"
             )
 
@@ -368,8 +368,8 @@ class TestGmailProviderErrors:
 # ---------------------------------------------------------------------------
 # Provider: logging discipline
 # ---------------------------------------------------------------------------
-class TestGmailProviderLogging:
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+class TestSmtpProviderLogging:
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_no_password_or_body_in_any_log_call(
         self, mock_smtp_cls, smtp_settings
     ):
@@ -378,9 +378,9 @@ class TestGmailProviderLogging:
         instance = _install_smtp_mock(mock_smtp_cls)
         instance.send_message.side_effect = smtplib.SMTPException("boom")
 
-        with patch.object(gmail_smtp, "logger") as mock_logger:
+        with patch.object(smtp_provider, "logger") as mock_logger:
             with pytest.raises(EmailDeliveryError):
-                gmail_smtp.send_via_gmail_smtp(
+                smtp_provider.send_via_smtp(
                     "recipient@example.com",
                     "Test subject",
                     "This is the sensitive body containing an OTP 123456",
@@ -391,16 +391,16 @@ class TestGmailProviderLogging:
         assert "sensitive body" not in rendered
         assert "123456" not in rendered
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_only_recipient_domain_is_logged(
         self, mock_smtp_cls, smtp_settings
     ):
         instance = _install_smtp_mock(mock_smtp_cls)
         instance.send_message.side_effect = smtplib.SMTPException("boom")
 
-        with patch.object(gmail_smtp, "logger") as mock_logger:
+        with patch.object(smtp_provider, "logger") as mock_logger:
             with pytest.raises(EmailDeliveryError):
-                gmail_smtp.send_via_gmail_smtp(
+                smtp_provider.send_via_smtp(
                     "alice.smith@example.com", "S", "B"
                 )
 
@@ -411,14 +411,14 @@ class TestGmailProviderLogging:
         assert "alice.smith" not in rendered
         assert "alice.smith@example.com" not in rendered
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_success_logs_once_without_body(
         self, mock_smtp_cls, smtp_settings
     ):
         _install_smtp_mock(mock_smtp_cls)
 
-        with patch.object(gmail_smtp, "logger") as mock_logger:
-            gmail_smtp.send_via_gmail_smtp(
+        with patch.object(smtp_provider, "logger") as mock_logger:
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "Subject", "Sensitive body"
             )
 
@@ -431,18 +431,18 @@ class TestGmailProviderLogging:
 # ---------------------------------------------------------------------------
 # Provider: configuration gate
 # ---------------------------------------------------------------------------
-class TestGmailProviderConfiguration:
+class TestSmtpProviderConfiguration:
     def test_raises_when_delivery_disabled(self, monkeypatch):
         monkeypatch.setattr(settings, "email_delivery_enabled", False)
         with pytest.raises(EmailNotConfigured):
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "S", "B"
             )
 
     def test_raises_when_required_field_missing(self, monkeypatch, smtp_settings):
         monkeypatch.setattr(settings, "smtp_host", None)
         with pytest.raises(EmailNotConfigured) as exc_info:
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "S", "B"
             )
         assert "smtp_host" in str(exc_info.value)
@@ -451,14 +451,14 @@ class TestGmailProviderConfiguration:
         monkeypatch.setattr(settings, "smtp_username", None)
         monkeypatch.setattr(settings, "smtp_password", None)
         with pytest.raises(EmailNotConfigured) as exc_info:
-            gmail_smtp.send_via_gmail_smtp(
+            smtp_provider.send_via_smtp(
                 "recipient@example.com", "S", "B"
             )
         text = str(exc_info.value)
         assert "smtp_username" in text
         assert "smtp_password" in text
 
-    @patch("src.email.gmail_smtp.smtplib.SMTP")
+    @patch("src.email.smtp_provider.smtplib.SMTP")
     def test_empty_recipient_rejected_before_smtp_call(
         self, mock_smtp_cls, smtp_settings
     ):
@@ -466,7 +466,7 @@ class TestGmailProviderConfiguration:
         smtplib. Asserting the SMTP class was not constructed proves no
         connection was attempted."""
         with pytest.raises(EmailDeliveryError):
-            gmail_smtp.send_via_gmail_smtp("", "S", "B")
+            smtp_provider.send_via_smtp("", "S", "B")
         with pytest.raises(EmailDeliveryError):
-            gmail_smtp.send_via_gmail_smtp("   ", "S", "B")
+            smtp_provider.send_via_smtp("   ", "S", "B")
         mock_smtp_cls.assert_not_called()

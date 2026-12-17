@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from src.utils.llm import get_llm
+from src.utils.llm import AllProvidersFailedError, get_llm
 from src.config.settings import settings, REQUIREMENTS_AGENT_CONFIG
 from src.utils.logger import AgentLogger, metrics_collector
 from src.utils.prompts import REQUIREMENTS_SYSTEM_PROMPT, REQUIREMENTS_TASK_PROMPT
@@ -469,6 +469,8 @@ class RequirementsAgent:
                 if self._looks_truncated_json(text):
                     raise ValueError("Response appears truncated (unbalanced JSON)")
                 return text
+            except AllProvidersFailedError:
+                raise
             except Exception as e:  # noqa: BLE001 - retried below
                 last_err = e
                 self.logger.warning(

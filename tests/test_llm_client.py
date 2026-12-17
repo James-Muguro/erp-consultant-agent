@@ -257,6 +257,49 @@ class TestFailureHandling:
 # Provider-specific behavior
 # ---------------------------------------------------------------------------
 class TestProviderSpecificBehavior:
+    def test_openai_compatible_clients_use_app_timeout_and_no_sdk_retries(self):
+        with patch("src.utils.llm.OpenAI") as openai, \
+                patch("src.utils.llm.settings") as mock_settings:
+            for provider in ("gemini", "groq", "openai", "anthropic", "nvidia"):
+                setattr(mock_settings, f"{provider}_api_key", None)
+                setattr(mock_settings, f"{provider}_model", None)
+            mock_settings.llm_call_timeout_seconds = 60
+            mock_settings.groq_api_key = "groq-key"
+            mock_settings.groq_model = "groq-model"
+            mock_settings.openai_api_key = "openai-key"
+            mock_settings.openai_model = "openai-model"
+            mock_settings.nvidia_api_key = "nvidia-key"
+            mock_settings.nvidia_model = "nvidia-model"
+            mock_settings.nvidia_base_url = "https://nim.example/v1"
+
+            HybridLLMClient()
+
+        assert openai.call_count == 3
+        for call in openai.call_args_list:
+            options = call.kwargs
+            assert options["timeout"].connect == 5.0
+            assert options["timeout"].read == 60
+            assert options["max_retries"] == 0
+
+    def test_anthropic_client_uses_app_timeout_and_no_sdk_retries(self):
+        with patch("src.utils.llm.Anthropic") as anthropic, \
+                patch("src.utils.llm.ANTHROPIC_AVAILABLE", True), \
+                patch("src.utils.llm.settings") as mock_settings:
+            for provider in ("gemini", "groq", "openai", "anthropic", "nvidia"):
+                setattr(mock_settings, f"{provider}_api_key", None)
+                setattr(mock_settings, f"{provider}_model", None)
+            mock_settings.llm_call_timeout_seconds = 60
+            mock_settings.anthropic_api_key = "anthropic-key"
+            mock_settings.anthropic_model = "anthropic-model"
+
+            HybridLLMClient()
+
+        options = anthropic.call_args.kwargs
+        assert options["api_key"] == "anthropic-key"
+        assert options["timeout"].connect == 5.0
+        assert options["timeout"].read == 60
+        assert options["max_retries"] == 0
+
     def test_nvidia_initializes_openai_compatible_client(self):
         with patch("src.utils.llm.OpenAI") as openai, \
                 patch("src.utils.llm.settings") as mock_settings:
@@ -271,13 +314,17 @@ class TestProviderSpecificBehavior:
             mock_settings.nvidia_api_key = "test-nvidia-key"
             mock_settings.nvidia_model = "nvidia/test-model"
             mock_settings.nvidia_base_url = "https://nim.example/v1"
+            mock_settings.llm_call_timeout_seconds = 60
 
             client = HybridLLMClient()
 
-        openai.assert_called_once_with(
-            api_key="test-nvidia-key",
-            base_url="https://nim.example/v1",
-        )
+        openai.assert_called_once()
+        client_kwargs = openai.call_args.kwargs
+        assert client_kwargs["api_key"] == "test-nvidia-key"
+        assert client_kwargs["base_url"] == "https://nim.example/v1"
+        assert client_kwargs["timeout"].connect == 5.0
+        assert client_kwargs["timeout"].read == 60
+        assert client_kwargs["max_retries"] == 0
         assert client.nvidia_client is openai.return_value
 
     def test_nvidia_uses_configured_model_for_chat_request(self, client, monkeypatch):
@@ -294,6 +341,66 @@ class TestProviderSpecificBehavior:
         assert response.model == "nvidia/test-model"
         _, kwargs = client.nvidia_client.chat.completions.create.call_args
         assert kwargs["model"] == "nvidia/test-model"
+        assert kwargs["messages"] == [{"role": "user", "content": "prompt"}]
+
+    def test_nvidia_priority_is_applied_before_other_configured_providers(
+        self, client, monkeypatch,
+    ):
+        monkeypatch.setattr(settings, "llm_provider_order", "nvidia,gemini")
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        monkeypatch.setattr(settings, "gemini_model", "gemini/test-model")
+        client.nvidia_client = Mock()
+        client.nvidia_client.chat.completions.create.return_value = _openai_completion(
+            "NVIDIA output"
+        )
+        client.use_gemini = True
+        client.gemini = Mock()
+
+        response = client.generate_content("prompt")
+
+        assert response.provider == "nvidia"
+        client.gemini.generate_content.assert_not_called()
+
+    def test_nvidia_only_order_does_not_call_other_configured_providers(
+        self, client, monkeypatch,
+    ):
+        monkeypatch.setattr(settings, "llm_provider_order", "nvidia")
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        monkeypatch.setattr(settings, "gemini_model", "gemini/test-model")
+        client.nvidia_client = Mock()
+        client.nvidia_client.chat.completions.create.side_effect = RuntimeError(
+            "NIM unavailable"
+        )
+        client.use_gemini = True
+        client.gemini = Mock()
+
+        with pytest.raises(RuntimeError, match="All configured LLM providers"):
+            client.generate_content("prompt")
+
+        client.gemini.generate_content.assert_not_called()
+
+    def test_nvidia_timeout_budget_prevents_a_second_slow_attempt(
+        self, client, monkeypatch,
+    ):
+        import time
+
+        monkeypatch.setattr(settings, "llm_provider_order", "nvidia")
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        monkeypatch.setattr(settings, "llm_call_timeout_seconds", 0.2)
+        monkeypatch.setattr(settings, "llm_total_timeout_seconds", 0.02)
+        monkeypatch.setattr(settings, "llm_retry_attempts", 3)
+        client.nvidia_client = Mock()
+
+        def slow_request(**kwargs):
+            time.sleep(0.08)
+            return _openai_completion("late response")
+
+        client.nvidia_client.chat.completions.create.side_effect = slow_request
+
+        with pytest.raises(RuntimeError, match="All configured LLM providers"):
+            client.generate_content("prompt")
+
+        assert client.nvidia_client.chat.completions.create.call_count == 1
 
     def test_nvidia_api_key_is_redacted_from_failures(self, client, monkeypatch):
         secret = "test-nvidia-secret"
@@ -457,6 +564,24 @@ class TestTruncationDetection:
 # Streaming
 # ---------------------------------------------------------------------------
 class TestStreaming:
+    def test_stream_honors_nvidia_priority_without_changing_chunk_delivery(
+        self, client, monkeypatch,
+    ):
+        monkeypatch.setattr(settings, "llm_provider_order", "nvidia,gemini")
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        monkeypatch.setattr(settings, "gemini_model", "gemini/test-model")
+        client.nvidia_client = Mock()
+        chunk = Mock()
+        chunk.choices = [Mock(delta=Mock(content="NVIDIA chunk"))]
+        client.nvidia_client.chat.completions.create.return_value = iter([chunk])
+        client.use_gemini = True
+        client.gemini = Mock()
+
+        chunks = list(client.generate_content_stream("prompt"))
+
+        assert chunks == ["NVIDIA chunk"]
+        client.gemini.generate_content_stream.assert_not_called()
+
     def test_stream_yields_chunks_from_first_healthy_tier(self, client):
         client.use_gemini = True
         client.gemini = Mock()
