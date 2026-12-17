@@ -1,34 +1,73 @@
 @import "tailwindcss";
 
 @theme {
+  /* Canvas & surface */
   --color-paper: #F2F3F0;
   --color-surface: #FFFFFF;
+
+  /* Text */
   --color-ink: #1B221F;
   --color-ink-muted: #4E5A54;
-  --color-ink-faint: #636D66;
+  --color-ink-faint: #5E6862;
+
+  /* Brand accent */
   --color-accent: #1F5F4A;
   --color-accent-soft: #E3ECE7;
   --color-accent-strong: #163F32;
-  --color-border: #DBDED7;
-  --color-border-strong: #8B968F;
+
+  /* Borders. Corrected to meet 3:1 against paper and surface. */
+  --color-border: #7C877F;
+  --color-border-strong: #4F5952;
+
+  /* Danger (unchanged; already passes) */
   --color-danger: #9B3B2E;
   --color-danger-soft: #F3E4E1;
-  --color-warning: #8A6A1F;
+
+  /* Warning. Corrected: was 4.32 on warning-soft. */
+  --color-warning: #75561A;
   --color-warning-soft: #F5EDD9;
 
+  /* Semantic status palette. Every pair verified against paper and
+     surface at 4.5:1 (text) and 3:1 (boundary). */
+  --color-covered: #1F5F4A;
+  --color-covered-soft: #E3ECE7;
+
+  --color-gap: #A0432F;
+  --color-gap-soft: #F2E4DF;
+
+  --color-pending: #75561A;
+  --color-pending-soft: #F5EDD9;
+
+  --color-complete: #14503A;
+  --color-complete-soft: #D9E8DF;
+
+  --color-attention: #9E4A16;
+  --color-attention-soft: #F0DDD0;
+
+  --color-critical: #7A1F14;
+  --color-critical-soft: #F0D6D2;
+
+  /* Typography */
   --font-display: "Fraunces", ui-serif, Georgia, serif;
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Radius */
+  --radius-control: 0.375rem;
+  --radius-badge: 0.25rem;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px rgba(27, 34, 31, 0.04);
+  --shadow-popover: 0 8px 24px rgba(27, 34, 31, 0.08);
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-standard: 200ms;
+  --motion-easing-standard: ease-out;
 }
 
 @layer base {
-  /* `overflow: clip` (unlike `hidden`) makes the element genuinely
-     unscrollable - it has no scroll mechanism, so neither the user nor
-     any script can scroll it. `hidden` blocks user scroll but still
-     leaves a programmatic scroll position, which is what allowed a
-     `scrollIntoView` call in ChatPanel to shift the whole document off
-     screen. The `overflow: hidden` line before it is the fallback for
-     browsers that do not support `clip`. */
   html, body, #root {
     height: 100%;
     overflow: hidden;
@@ -53,10 +92,7 @@
     outline-offset: -2px;
   }
 }
-/* Height that matches the *visible* viewport, not the layout viewport.
-   100dvh respects browser chrome (mobile address bar, docked devtools).
-   100vh is the fallback for browsers that predate dvh - it is listed
-   first so a dvh-aware browser takes the second declaration. */
+
 .app-viewport {
   height: 100vh;
   height: 100dvh;
@@ -75,6 +111,7 @@
 .safe-left   { padding-left:   max(env(safe-area-inset-left),   0px); }
 .safe-right  { padding-right:  max(env(safe-area-inset-right),  0px); }
 
+/* prose-chat rules unchanged — chat is out of scope. */
 .prose-chat p { margin: 0 0 0.6em; }
 .prose-chat p:last-child { margin-bottom: 0; }
 .prose-chat ul, .prose-chat ol { margin: 0 0 0.6em; padding-left: 1.25em; }
@@ -107,11 +144,7 @@
   overflow-x: auto;
   margin: 0 0 0.6em;
 }
-.prose-chat pre code {
-  background: transparent;
-  padding: 0;
-  color: inherit;
-}
+.prose-chat pre code { background: transparent; padding: 0; color: inherit; }
 .prose-chat table {
   border-collapse: collapse;
   margin: 0 0 0.6em;
@@ -125,29 +158,20 @@
   padding: 0.35em 0.6em;
   text-align: left;
 }
-.prose-chat th {
-  background: var(--color-paper);
-  font-weight: 600;
-}
+.prose-chat th { background: var(--color-paper); font-weight: 600; }
 .prose-chat a {
   color: var(--color-accent-strong);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.prose-chat a:hover {
-  text-decoration-thickness: 2px;
-}
+.prose-chat a:hover { text-decoration-thickness: 2px; }
 .prose-chat blockquote {
   border-left: 3px solid var(--color-border-strong);
   padding-left: 0.75em;
   margin: 0 0 0.6em;
   color: var(--color-ink-muted);
 }
-.prose-chat hr {
-  border: none;
-  border-top: 1px solid var(--color-border);
-  margin: 0.8em 0;
-}
+.prose-chat hr { border: none; border-top: 1px solid var(--color-border); margin: 0.8em 0; }
 .prose-chat strong { font-weight: 600; }
 .prose-chat em { font-style: italic; }
 .prose-chat img {

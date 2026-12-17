@@ -12,7 +12,7 @@ being requested, but they no longer carry any model identifiers and cannot
 override the model any provider uses.
 
 Valid provider keys (kept for callers that import them):
-    'gemini', 'groq', 'openai', 'anthropic'
+    'gemini', 'groq', 'openai', 'anthropic', 'nvidia'
 """
 from __future__ import annotations
 
@@ -42,12 +42,14 @@ PROVIDER_GEMINI = "gemini"
 PROVIDER_GROQ = "groq"
 PROVIDER_OPENAI = "openai"
 PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_NVIDIA = "nvidia"
 
 SUPPORTED_PROVIDERS = frozenset({
     PROVIDER_GEMINI,
     PROVIDER_GROQ,
     PROVIDER_OPENAI,
     PROVIDER_ANTHROPIC,
+    PROVIDER_NVIDIA,
 })
 
 
@@ -147,7 +149,7 @@ def set_task_profile_overrides(
 
     Provider model identifiers are now controlled exclusively through
     environment-backed settings (GEMINI_MODEL / GROQ_MODEL / OPENAI_MODEL /
-    ANTHROPIC_MODEL). Task profiles must not override them, so any
+    ANTHROPIC_MODEL / NVIDIA_MODEL). Task profiles must not override them, so any
     overrides passed here are ignored and logged at WARNING.
 
     Returns the (unchanged) profile for the given category.

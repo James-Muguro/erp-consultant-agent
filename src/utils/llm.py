@@ -2,9 +2,10 @@
 High-level LLM wrapper that returns a singleton LLM client.
 
 Fallback chain: Gemini (primary, free) -> Groq (secondary, free) ->
-OpenAI (tertiary, paid) -> Anthropic Claude (quaternary, paid). If every
-configured tier fails, generate_content raises RuntimeError rather than
-returning a fake successful-looking response - callers (every agent,
+OpenAI (tertiary, paid) -> Anthropic Claude (quaternary, paid) ->
+NVIDIA NIM. If every configured tier fails, generate_content raises
+RuntimeError rather than returning a fake successful-looking response -
+callers (every agent,
 plus the chat endpoint) already catch exceptions from this call and
 turn them into a proper structured error or a friendly fallback
 message, so a real failure is never silently presented as real output.
@@ -15,6 +16,7 @@ environment-backed settings:
     Groq      -> settings.groq_model
     OpenAI    -> settings.openai_model
     Anthropic -> settings.anthropic_model
+    NVIDIA    -> settings.nvidia_model
 A provider is considered configured only when BOTH its API credential and
 its model setting are present. A missing model disables that tier rather
 than sending an invalid request; task profiles are not consulted for
@@ -30,7 +32,7 @@ Every successful call returns an LLMResponse with a uniform surface:
     .text          model text output (empty string if provider returned
                    no content; never None)
     .usage         normalized token usage dict (or None)
-    .provider      which tier answered ('gemini'|'groq'|'openai'|'anthropic')
+    .provider      which tier answered ('gemini'|'groq'|'openai'|'anthropic'|'nvidia')
     .model         model identifier used for the successful call
     .finish_reason normalized stop reason; 'length' means the model was
                    truncated by max_tokens. Agents should consult this
@@ -76,7 +78,7 @@ class _TierFailedBeforeFirstChunk(Exception):
 
 
 class LLMResponse:
-    """Uniform response object across all four providers.
+    """Uniform response object across all five providers.
 
     Never `None` text — an empty string means the provider returned no
     content (filtered, refused, or otherwise empty). Callers can check
@@ -129,6 +131,30 @@ def _is_configured_model(value: Optional[str]) -> bool:
     is skipped cleanly rather than sending an invalid model to the
     provider (which would surface as an opaque 400 and burn the tier)."""
     return isinstance(value, str) and bool(value.strip())
+
+
+def _safe_provider_error(error: Exception, provider: str) -> str:
+    """Keep configured credentials out of NVIDIA error messages."""
+    message = str(error)
+    if provider == "nvidia" and settings.nvidia_api_key:
+        message = message.replace(settings.nvidia_api_key, "[REDACTED]")
+    return message
+
+
+def _nvidia_compatible_call(*args, **kwargs) -> LLMResponse:
+    try:
+        return _openai_compatible_call(*args, provider="nvidia", **kwargs)
+    except Exception as error:
+        raise RuntimeError(_safe_provider_error(error, "nvidia")) from None
+
+
+def _nvidia_compatible_stream(client, model, prompt, temperature, max_tokens):
+    try:
+        yield from _openai_compatible_stream(
+            client, model, prompt, temperature, max_tokens
+        )
+    except Exception as error:
+        raise RuntimeError(_safe_provider_error(error, "nvidia")) from None
 
 
 def _openai_compatible_call(
@@ -249,8 +275,8 @@ def _anthropic_usage(resp) -> Optional[dict]:
 
 
 class HybridLLMClient:
-    """Unified LLM client with a 4-tier fallback chain: Gemini, Groq,
-    OpenAI, Anthropic. Raises RuntimeError if all tiers fail or are
+    """Unified LLM client with a 5-tier fallback chain: Gemini, Groq,
+    OpenAI, Anthropic, NVIDIA. Raises RuntimeError if all tiers fail or are
     unconfigured.
 
     A tier is configured only when BOTH its API credential and its
@@ -294,6 +320,20 @@ class HybridLLMClient:
         if ANTHROPIC_AVAILABLE and settings.anthropic_api_key and settings.anthropic_model:
             self.anthropic_client = Anthropic(api_key=settings.anthropic_api_key)
             logger.info("HybridLLM: Anthropic fallback client initialized")
+
+        # Tier 5: NVIDIA NIM (OpenAI-compatible endpoint)
+        self.nvidia_client = None
+        if settings.nvidia_api_key and settings.nvidia_model:
+            self.nvidia_client = OpenAI(
+                api_key=settings.nvidia_api_key,
+                base_url=settings.nvidia_base_url,
+            )
+            logger.info("HybridLLM: NVIDIA NIM fallback client initialized")
+        elif settings.nvidia_api_key or settings.nvidia_model:
+            logger.warning(
+                "HybridLLM: NVIDIA NIM is not fully configured; set both "
+                "NVIDIA_API_KEY and NVIDIA_MODEL to enable it."
+            )
 
     # ------------------------------------------------------------------ #
     # Anthropic (schema via tool use, text via plain messages)
@@ -622,13 +662,46 @@ class HybridLLMClient:
                     )
                     failures.append(f"anthropic: {e}")
 
+        # -------- Tier 5: NVIDIA NIM --------
+        if self.nvidia_client:
+            nvidia_model = settings.nvidia_model
+            if not _is_configured_model(nvidia_model):
+                logger.warning(
+                    "HybridLLM: NVIDIA model is not configured; skipping "
+                    "NVIDIA tier."
+                )
+                failures.append("nvidia: model not configured")
+            else:
+                start = time.time()
+                try:
+                    resp = call_with_retries(
+                        _nvidia_compatible_call,
+                        self.nvidia_client,
+                        nvidia_model,
+                        prompt,
+                        temperature,
+                        max_tokens,
+                        response_schema,
+                        **retry_kwargs,
+                    )
+                    self._log_llm_call("nvidia", start, resp)
+                    return resp
+                except Exception as e:
+                    logger.error(
+                        "HybridLLM: NVIDIA generation failed after retries: %s",
+                        _safe_provider_error(e, "nvidia"),
+                    )
+                    failures.append(
+                        f"nvidia: {_safe_provider_error(e, 'nvidia')}"
+                    )
+
         logger.error("HybridLLM: No LLM backend succeeded")
         # Real failure, not a synthetic success. Callers catch this and
         # execute their knowledge-base / non-LLM fallback path. Diagnostics
         # list which tiers failed and why, without exposing secrets.
         raise RuntimeError(
             "All configured LLM providers are currently unavailable "
-            "(Gemini, Groq, OpenAI, and Anthropic all failed or are not "
+            "(Gemini, Groq, OpenAI, Anthropic, and NVIDIA all failed or are not "
             "configured). Failures: " + ("; ".join(failures) if failures else "none")
         )
 
@@ -667,7 +740,7 @@ class HybridLLMClient:
         So a mid-stream failure re-raises after logging; only a failure
         that happens before any chunk is yielded moves on to the next tier.
         No response_schema support - schema enforcement is incompatible
-        with token-by-token streaming on all four providers.
+        with token-by-token streaming on all five providers.
 
         Provider model identifiers come only from environment-backed
         settings (settings.<provider>_model). A tier whose model setting
@@ -690,7 +763,7 @@ class HybridLLMClient:
         temperature = generation_config.get("temperature", self.temperature)
         max_tokens = generation_config.get("max_output_tokens", settings.max_tokens)
 
-        def _run(chunk_source):
+        def _run(chunk_source, tier_label):
             yielded_any = False
             try:
                 for chunk in chunk_source:
@@ -698,7 +771,11 @@ class HybridLLMClient:
                     yield chunk
             except Exception as e:
                 if yielded_any:
-                    logger.error(f"HybridLLM: stream failed mid-response: {e}")
+                    logger.error(
+                        "HybridLLM: %s stream failed mid-response: %s",
+                        tier_label,
+                        _safe_provider_error(e, tier_label.lower()),
+                    )
                     raise
                 raise _TierFailedBeforeFirstChunk(e)
 
@@ -710,7 +787,7 @@ class HybridLLMClient:
             last_exc = None
             for attempt in range(settings.llm_retry_attempts):
                 try:
-                    yield from _run(make_source())
+                    yield from _run(make_source(), tier_label)
                     return
                 except _TierFailedBeforeFirstChunk as e:
                     last_exc = e
@@ -826,11 +903,37 @@ class HybridLLMClient:
                     )
                     failures.append(f"anthropic: {e.__cause__}")
 
+        if self.nvidia_client:
+            nvidia_model = settings.nvidia_model
+            if not _is_configured_model(nvidia_model):
+                logger.warning(
+                    "HybridLLM: NVIDIA model is not configured; skipping "
+                    "NVIDIA stream tier."
+                )
+                failures.append("nvidia: model not configured")
+            else:
+                try:
+                    yield from _run_tier_with_retry(
+                        lambda: _nvidia_compatible_stream(
+                            self.nvidia_client, nvidia_model, prompt, temperature,
+                            max_tokens,
+                        ),
+                        "NVIDIA",
+                    )
+                    return
+                except _TierFailedBeforeFirstChunk as e:
+                    error = _safe_provider_error(e.__cause__, "nvidia")
+                    logger.error(
+                        "HybridLLM: NVIDIA stream failed after retries: %s",
+                        error,
+                    )
+                    failures.append(f"nvidia: {error}")
+
         logger.error("HybridLLM: No LLM backend succeeded (streaming)")
         # Real failure - never yield a synthetic or empty "success".
         raise RuntimeError(
             "All configured LLM providers are currently unavailable "
-            "(Gemini, Groq, OpenAI, and Anthropic all failed or are not "
+            "(Gemini, Groq, OpenAI, Anthropic, and NVIDIA all failed or are not "
             "configured). Failures: " + ("; ".join(failures) if failures else "none")
         )
 

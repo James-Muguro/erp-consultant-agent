@@ -9,6 +9,11 @@ htmlcov/
 frontend/node_modules/
 frontend/dist/
 
+# Environment variables / local secrets
+.env
+.env.*
+!.env.example
+
 # Local dev artifacts
 output/
 logs/

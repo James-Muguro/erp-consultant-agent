@@ -51,6 +51,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from src.config.settings import settings
 from src.utils.llm import HybridLLMClient, LLMResponse, get_llm, reload_llm
 
 
@@ -93,6 +94,7 @@ def client():
     c.groq_client = None
     c.openai_client = None
     c.anthropic_client = None
+    c.nvidia_client = None
     return c
 
 
@@ -255,6 +257,59 @@ class TestFailureHandling:
 # Provider-specific behavior
 # ---------------------------------------------------------------------------
 class TestProviderSpecificBehavior:
+    def test_nvidia_initializes_openai_compatible_client(self):
+        with patch("src.utils.llm.OpenAI") as openai, \
+                patch("src.utils.llm.settings") as mock_settings:
+            mock_settings.gemini_api_key = None
+            mock_settings.gemini_model = None
+            mock_settings.groq_api_key = None
+            mock_settings.groq_model = None
+            mock_settings.openai_api_key = None
+            mock_settings.openai_model = None
+            mock_settings.anthropic_api_key = None
+            mock_settings.anthropic_model = None
+            mock_settings.nvidia_api_key = "test-nvidia-key"
+            mock_settings.nvidia_model = "nvidia/test-model"
+            mock_settings.nvidia_base_url = "https://nim.example/v1"
+
+            client = HybridLLMClient()
+
+        openai.assert_called_once_with(
+            api_key="test-nvidia-key",
+            base_url="https://nim.example/v1",
+        )
+        assert client.nvidia_client is openai.return_value
+
+    def test_nvidia_uses_configured_model_for_chat_request(self, client, monkeypatch):
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        client.nvidia_client = Mock()
+        client.nvidia_client.chat.completions.create.return_value = _openai_completion(
+            "NVIDIA output"
+        )
+
+        response = client.generate_content("prompt")
+
+        assert response.text == "NVIDIA output"
+        assert response.provider == "nvidia"
+        assert response.model == "nvidia/test-model"
+        _, kwargs = client.nvidia_client.chat.completions.create.call_args
+        assert kwargs["model"] == "nvidia/test-model"
+
+    def test_nvidia_api_key_is_redacted_from_failures(self, client, monkeypatch):
+        secret = "test-nvidia-secret"
+        monkeypatch.setattr(settings, "nvidia_api_key", secret)
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        client.nvidia_client = Mock()
+        client.nvidia_client.chat.completions.create.side_effect = RuntimeError(
+            f"request failed with credential {secret}"
+        )
+
+        with pytest.raises(RuntimeError) as error:
+            client.generate_content("prompt")
+
+        assert secret not in str(error.value)
+        assert "[REDACTED]" in str(error.value)
+
     def test_response_schema_is_passed_through_to_gemini(self, client):
         """Guards the Stage 1 wiring: response_schema in generation_config
         must actually reach the underlying Gemini client call."""
@@ -459,6 +514,32 @@ class TestStreaming:
         with pytest.raises(RuntimeError, match="mid-stream failure"):
             list(client.generate_content_stream("prompt"))
 
+    def test_nvidia_stream_uses_configured_model(self, client, monkeypatch):
+        monkeypatch.setattr(settings, "nvidia_model", "nvidia/test-model")
+        client.nvidia_client = Mock()
+        client.nvidia_client.chat.completions.create.return_value = iter([
+            type(
+                "Chunk",
+                (),
+                {
+                    "choices": [
+                        type(
+                            "Choice",
+                            (),
+                            {"delta": type("Delta", (), {"content": "NVIDIA "})()},
+                        )()
+                    ]
+                },
+            )(),
+        ])
+
+        chunks = list(client.generate_content_stream("prompt"))
+
+        assert chunks == ["NVIDIA "]
+        _, kwargs = client.nvidia_client.chat.completions.create.call_args
+        assert kwargs["model"] == "nvidia/test-model"
+        assert kwargs["stream"] is True
+
 
 # ---------------------------------------------------------------------------
 # Singleton lifecycle
@@ -488,3 +569,25 @@ def test_live_gemini_call_returns_real_text():
     assert hasattr(result, "text")
     assert len(result.text.strip()) > 0
     assert "Error generating response" not in result.text
+
+
+@pytest.mark.api
+def test_live_nvidia_call_returns_real_text():
+    """Unmocked NVIDIA NIM request; run explicitly with: pytest -m api"""
+    if not (settings.nvidia_api_key and settings.nvidia_model):
+        pytest.skip("NVIDIA_API_KEY and NVIDIA_MODEL are not configured")
+
+    llm = HybridLLMClient()
+    llm.gemini = None
+    llm.use_gemini = False
+    llm.groq_client = None
+    llm.openai_client = None
+    llm.anthropic_client = None
+    response = llm.generate_content(
+        "Reply with OK only.",
+        generation_config={"max_output_tokens": 1024},
+    )
+
+    assert response.provider == "nvidia"
+    assert response.model == settings.nvidia_model
+    assert response.text.strip()

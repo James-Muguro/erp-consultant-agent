@@ -422,3 +422,78 @@ export interface CaseStudyResponse {
   requirements: { total: number; by_status: Record<string, number> };
   deliverables: Array<{ phase: string; label: string; filename: string }>;
 }
+
+export interface RequirementItem {
+  id: string;
+  category: string;
+  description: string;
+  priority: string | null;
+  type: string | null;
+  acceptance_criteria: string | null;
+  status: ReviewStatus;
+  // Returned by GET /requirements but previously undeclared.
+  lineage_id: string;
+  version: number;
+  is_current: boolean;
+  external_code: string | null;
+  rationale: string | null;
+  source: string | null;
+}
+
+export interface ProcessStep {
+  id: string;
+  process_name: string;
+  step_number: number;
+  name: string;
+  description: string | null;
+  responsible_role: string | null;
+  requirement_id: string | null;
+  lineage_id: string;
+  version: number;
+  is_current: boolean;
+  external_code: string | null;
+  trigger: string | null;
+  inputs: string | null;
+  outputs: string | null;
+  transaction: string | null;
+  exception_paths: string | null;
+}
+
+export interface SolutionDecision {
+  id: string;
+  decision_type: string;
+  component: string | null;
+  description: string;
+  rationale: string | null;
+  requirement_id: string | null;
+  status: ReviewStatus;
+  lineage_id: string;
+  version: number;
+  is_current: boolean;
+  stage: string;
+  external_code: string | null;
+  classification: string | null;
+  complexity: string | null;
+  lifecycle_impact: string | null;
+}
+
+export interface ProjectIssue {
+  id: string;
+  issue_type: string;
+  severity: IssueSeverity;
+  description: string;
+  status: string;
+  related_object_type: string | null;
+  related_object_id: string | null;
+  completion_count?: number;
+  last_completed_at?: string | null;
+  last_completed_by_user_id?: string | null;
+  reopen_note?: string | null;
+  reopen_at?: string | null;
+  reopen_by_user_id?: string | null;
+  resolved_at?: string | null;
+  test_case_id?: string | null;
+  classification?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}

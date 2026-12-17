@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     anthropic_api_key: Optional[str] = Field(
         None, description="Anthropic API Key (quaternary, paid)"
     )
+    nvidia_api_key: Optional[str] = Field(
+        None, description="NVIDIA NIM API Key (OpenAI-compatible)"
+    )
+    nvidia_base_url: str = Field(
+        default="https://integrate.api.nvidia.com/v1",
+        description="NVIDIA NIM OpenAI-compatible API base URL",
+    )
 
     # ------------------------------------------------------------------ #
     # Model identifiers
@@ -87,6 +94,10 @@ class Settings(BaseSettings):
     anthropic_model: Optional[str] = Field(
         None,
         description="Anthropic model ID (from ANTHROPIC_MODEL; no built-in default)",
+    )
+    nvidia_model: Optional[str] = Field(
+        None,
+        description="NVIDIA model ID (from NVIDIA_MODEL; no built-in default)",
     )
 
     # ------------------------------------------------------------------ #
@@ -523,13 +534,18 @@ class Settings(BaseSettings):
             providers.append("openai")
         if self.anthropic_api_key and self.anthropic_model:
             providers.append("anthropic")
+        if self.nvidia_api_key and self.nvidia_model:
+            providers.append("nvidia")
         return providers
 
     @property
     def unconfigured_llm_providers(self) -> List[str]:
         """Ordered list of providers that are not fully configured."""
         configured = set(self.configured_llm_providers)
-        return [p for p in ("gemini", "groq", "openai", "anthropic") if p not in configured]
+        return [
+            p for p in ("gemini", "groq", "openai", "anthropic", "nvidia")
+            if p not in configured
+        ]
 
     @property
     def smtp_configured(self) -> bool:
@@ -613,7 +629,10 @@ class Settings(BaseSettings):
             )
         return normalized
 
-    @field_validator("gemini_model", "groq_model", "openai_model", "anthropic_model")
+    @field_validator(
+        "gemini_model", "groq_model", "openai_model", "anthropic_model",
+        "nvidia_model",
+    )
     @classmethod
     def _validate_model_name(cls, v: Optional[str]) -> Optional[str]:
         """Model identifiers are environment-driven only."""
@@ -628,6 +647,16 @@ class Settings(BaseSettings):
         if any(c.isspace() for c in stripped):
             raise ValueError(f"model name must not contain whitespace: {v!r}")
         return stripped
+
+    @field_validator("nvidia_base_url")
+    @classmethod
+    def _validate_nvidia_base_url(cls, v: str) -> str:
+        normalized = (v or "").strip().rstrip("/")
+        if not normalized.startswith(("http://", "https://")):
+            raise ValueError(
+                "NVIDIA_BASE_URL must start with http:// or https://."
+            )
+        return normalized
 
     @field_validator("email_provider")
     @classmethod
@@ -824,6 +853,7 @@ class Settings(BaseSettings):
                 "groq": self.groq_model,
                 "openai": self.openai_model,
                 "anthropic": self.anthropic_model,
+                "nvidia": self.nvidia_model,
             },
             "timeouts": {
                 "phase_seconds": self.timeout_seconds,

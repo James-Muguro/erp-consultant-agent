@@ -40,11 +40,12 @@ Test hermeticity:
 
 Provider-configuration contract (mirrors src/config/settings.py):
   A provider counts as configured only when BOTH its API key and its
-  matching model identifier are present. The four valid pairs are:
+  matching model identifier are present.   The provider pairs are:
     GEMINI_API_KEY    + GEMINI_MODEL
     GROQ_API_KEY      + GROQ_MODEL
-    OPENAI_API_KEY    + OPENAI_MODEL
-    ANTHROPIC_API_KEY + ANTHROPIC_MODEL
+      OPENAI_API_KEY    + OPENAI_MODEL
+      ANTHROPIC_API_KEY + ANTHROPIC_MODEL
+      NVIDIA_API_KEY    + NVIDIA_MODEL
   The baseline environment below therefore sets Gemini's key AND model
   together; tests that intentionally enable another provider must
   supply that provider's matching model alongside its key.
@@ -186,6 +187,8 @@ class TestProviderConfiguration:
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_MODEL", raising=False)
         settings = _settings()
         assert settings.gemini_api_key == "fake-gemini-key"
         assert settings.configured_llm_providers == ["gemini"]
@@ -199,6 +202,8 @@ class TestProviderConfiguration:
         OpenAI is configured."""
         env()
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_MODEL", raising=False)
         monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
         monkeypatch.setenv("OPENAI_MODEL", "fake-openai-model")
         settings = _settings()
@@ -207,9 +212,10 @@ class TestProviderConfiguration:
 
     def test_rejects_when_no_provider_is_configured(self, env, monkeypatch):
         env()
-        for key in ("GEMINI_API_KEY", "GROQ_API_KEY",
-                    "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        for key in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY",
+                    "ANTHROPIC_API_KEY", "NVIDIA_API_KEY"):
             monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv("NVIDIA_MODEL", raising=False)
         with pytest.raises(
             ValidationError, match="At least one complete LLM provider"
         ):
@@ -217,8 +223,8 @@ class TestProviderConfiguration:
 
     def test_providers_are_returned_in_fallback_order(self, env, monkeypatch):
         """The configured_llm_providers list must match the order the
-        HybridLLMClient tries tiers in (gemini, groq, openai,
-        anthropic) — a caller reading this list to understand routing
+        HybridLLMClient tries tiers in (gemini, groq, openai, anthropic,
+        nvidia) — a caller reading this list to understand routing
         depends on the ordering. Each added provider needs both its
         API key and its matching model to count as configured."""
         env()
@@ -228,10 +234,27 @@ class TestProviderConfiguration:
         monkeypatch.setenv("OPENAI_MODEL", "fake-openai-model")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic")
         monkeypatch.setenv("ANTHROPIC_MODEL", "fake-anthropic-model")
+        monkeypatch.setenv("NVIDIA_API_KEY", "fake-nvidia")
+        monkeypatch.setenv("NVIDIA_MODEL", "fake-nvidia-model")
         settings = _settings()
         assert settings.configured_llm_providers == [
-            "gemini", "groq", "openai", "anthropic",
+            "gemini", "groq", "openai", "anthropic", "nvidia",
         ]
+
+    def test_accepts_nvidia_only(self, env, monkeypatch):
+        env()
+        for key in (
+            "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("NVIDIA_API_KEY", "fake-nvidia")
+        monkeypatch.setenv("NVIDIA_MODEL", "nvidia/test-model")
+
+        settings = _settings()
+
+        assert settings.configured_llm_providers == ["nvidia"]
+        assert settings.nvidia_base_url == "https://integrate.api.nvidia.com/v1"
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +288,7 @@ class TestSerpApiDependency:
 class TestModelNameValidation:
     @pytest.mark.parametrize("model_field", [
         "GEMINI_MODEL", "GROQ_MODEL", "OPENAI_MODEL", "ANTHROPIC_MODEL",
+        "NVIDIA_MODEL",
     ])
     def test_rejects_whitespace_only_model_name(self, env, model_field):
         env(**{model_field: "   "})
@@ -273,6 +297,7 @@ class TestModelNameValidation:
 
     @pytest.mark.parametrize("model_field", [
         "GEMINI_MODEL", "GROQ_MODEL", "OPENAI_MODEL", "ANTHROPIC_MODEL",
+        "NVIDIA_MODEL",
     ])
     def test_rejects_model_name_with_internal_whitespace(self, env, model_field):
         """'gpt-4o mini' has a space that would silently break the
@@ -349,6 +374,8 @@ class TestDiagnostics:
         with a complete pair."""
         env()
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        monkeypatch.delenv("NVIDIA_MODEL", raising=False)
         monkeypatch.setenv("OPENAI_API_KEY", "fake-openai")
         monkeypatch.setenv("OPENAI_MODEL", "fake-openai-model")
         config = _settings().describe_llm_configuration()
