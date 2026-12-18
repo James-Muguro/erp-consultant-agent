@@ -1,542 +1,330 @@
-# ERP Consultant AI Agent
+# Tarzyna
 
-ERP Consultant AI is a multi-agent AI system built to support ERP Functional Consultants across the project lifecycle, from requirements gathering and process mapping through solution design, testing, and user training.
+Tarzyna is a FastAPI and React application for ERP implementation teams. It combines a six-phase consulting workflow with user authentication, project workspaces, structured deliverables, document review, testing, training, and role-specific views for functional consultants, developers, business-development users, and ERP users.
 
-The project combines specialized AI agents with an orchestrator, project sessions, ERP knowledge resources, document generation, and a web interface for interacting with the system.
+The project is intended to reduce the manual work of turning stakeholder information into ERP requirements, process maps, solution designs, test coverage, and training material while keeping project decisions and deliverables in a persistent, reviewable workspace.
 
-## Live Application
+**Live deployment:** https://erpconsultant-ai-piyd.onrender.com
 
-Try the deployed application:
+![Tarzyna project workspace](docs/tarzyna-workspace.png)
 
-[https://erpconsultant-ai-piyd.onrender.com](https://erpconsultant-ai-piyd.onrender.com)
+## Problem
 
-The application provides a web-based interface where users interact with the ERP Consultant AI agent, create projects, continue project sessions, execute consulting workflow phases, and access generated deliverables.
+ERP consulting work repeats across projects but requires structured, project-specific documentation. Requirements, as-is and to-be processes, configuration decisions, QA and UAT cases, and end-user guidance are commonly assembled in separate documents and tools. Context also changes hands between consultants, developers, stakeholders, and ERP users.
 
-## Target Users
+The project addresses that coordination problem by:
 
-ERP Functional Consultants working on implementations and transformation projects involving platforms such as:
+- Generating drafts from a shared project context.
+- Recording requirements, process steps, solution decisions, test cases, and training steps as structured data.
+- Persisting project progress and document revisions in a database.
+- Providing role-based and artifact-grant-based views for the people involved.
+- Keeping chat, project status, issues, uploads, and generated documents in one application.
 
-* SAP S/4HANA
-* Oracle ERP
-* Microsoft Dynamics 365
-* NetSuite
-* Other enterprise ERP platforms
+## What it does
 
-## Why a Multi-Agent Architecture?
+### Consulting workflow and artifacts
 
-ERP consulting involves several distinct activities. Requirements gathering, process mapping, solution design, testing, and training require different types of analysis and produce different deliverables.
+- **Six-phase ERP workflow:** An orchestrator runs requirements gathering, process mapping, solution design, QA testing, UAT testing, and training. Each phase checks for required upstream output before it runs.
+- **Structured consulting artifacts:** Agents produce requirements, process maps, solution designs, QA test cases, UAT scenarios, and training materials. The project-intelligence layer syncs these outputs into versioned database records.
+- **Generated Word documents:** The document generator creates `.docx` deliverables for requirements, process maps, QA and UAT specifications, user manuals, solution designs, and tender responses.
+- **ERP knowledge and web research:** Agents can use registered ERP-specific knowledge modules and SerpAPI-backed web search when search is enabled.
 
-ERP Consultant AI assigns these responsibilities to specialized agents while a central orchestrator coordinates the overall workflow and maintains project context across phases.
+### Project workspace
 
----
+- **Project workspace:** The React UI lists projects and exposes chat, requirements, process steps, solution decisions, testing, training, uploads, issues, health, consistency checks, and deliverable panels.
+- **Document uploads and extraction:** Project users can upload supported documents; the backend extracts text for later use and stores uploads in configured S3-compatible object storage.
+- **Project chat:** Chat can run outside a project or within a project session. Project chat retains the project context and streams agent activity and responses with server-sent events.
+- **Tender and opportunity workflow:** Business-development users can maintain opportunities, requirements, terms of reference, generated tender responses, and finalized organizational knowledge.
+- **Project intelligence and review:** Requirements and process steps can be revised with history, solution decisions can record actual outcomes, test cases can be marked or reopened, and issues can move through completion/review states.
+- **Attention inbox:** Project-related attention items and ERP-user requests appear in a unified inbox with resolution and source navigation.
 
-## Problem Statement
+### Users and access
 
-ERP Functional Consultants spend significant time on repetitive documentation, requirement gathering, testing preparation, and training material creation.
+- **Authentication and authorization:** Accounts support email/password login, email verification, MFA via email OTP, password reset, refresh-token rotation, organization membership, application roles, and CSRF protection.
+- **Roles and organizations:** The application distinguishes organization owner/admin/member roles from application roles such as functional consultant, developer, ERP user, and business development.
+- **Artifact grants:** Functional consultants can grant ERP users access to a requirements questionnaire, FRD, UAT scenarios, or training materials for a specific project.
+- **ERP-user workspace:** Granted users can view allowed artifacts, submit questionnaire answers, review FRD information and sign-offs, inspect UAT scenarios and training materials, and submit support requests.
 
-Common challenges include:
+### Technology and operations
 
-* Time-intensive documentation for requirements, solution designs, test cases, and training materials
-* Inconsistent structure and quality across project deliverables
-* Frequent context switching between different consulting activities
-* Difficulty retaining project decisions and reusable consulting knowledge
-* Manual effort involved in preparing testing and training materials
+- **Multi-provider LLM routing:** The shared LLM client supports Gemini, Groq, OpenAI, Anthropic, and NVIDIA NIM providers with provider fallback and model selection.
+- **Observability:** The backend includes structured logging, metrics, request IDs, health and readiness endpoints, and bounded timeout/retry behavior for LLM calls.
 
-These activities reduce the time consultants have available for analysis, stakeholder engagement, and higher-value advisory work.
+## How it works
 
----
-
-## Solution
-
-ERP Consultant AI provides a multi-agent consulting system designed to support key ERP project activities.
-
-Core capabilities include:
-
-* Requirement gathering and documentation
-* Business process mapping
-* Solution design documentation
-* QA test case generation
-* UAT scenario generation
-* Training material and user manual generation
-* ERP-related question answering and research
-* Project session management
-* Generated document management
-
-### Expected Impact
-
-The project is designed to help consultants:
-
-* Reduce repetitive documentation work
-* Standardize consulting deliverables
-* Accelerate project preparation
-* Improve testing coverage
-* Maintain project context across consulting phases
-* Spend more time on analysis and stakeholder engagement
-
-Any time-saving figures associated with the project are indicative estimates and have not been independently benchmarked.
-
----
-
-## Architecture
-
-The system uses a central orchestrator with specialized agents responsible for individual consulting activities.
-
-```mermaid
-graph TD
-
-    Orchestrator["Orchestrator Agent"]
-
-    Orchestrator --> Req["Requirements Gathering Agent"]
-    Orchestrator --> Process["Process Mapping Agent"]
-    Orchestrator --> Solution["Solution Design Agent"]
-    Orchestrator --> QA["QA Testing Agent"]
-    Orchestrator --> UAT["UAT Testing Agent"]
-    Orchestrator --> Training["Training & Documentation Agent"]
-
-    Orchestrator --> Memory["Memory & Session Management"]
-    Orchestrator --> Tools["Tools & Capabilities"]
-    Orchestrator --> Observability["Observability & Tracing"]
+```text
+React/Vite UI
+      |
+      | JWT/CSRF-authenticated HTTP and SSE
+      v
+FastAPI API + static frontend server
+      |
+      +--> Authentication, organizations, RBAC, uploads
+      +--> ERP orchestrator
+      |       |
+      |       +--> Requirements agent
+      |       +--> Process-mapping agent
+      |       +--> Solution-design agent
+      |       +--> QA testing agent
+      |       +--> UAT testing agent
+      |       +--> Training agent
+      |
+      +--> ERP knowledge / web search / document tools
+      |
+      +--> SQL database (SQLite locally, PostgreSQL in production)
+      +--> S3-compatible object storage (optional uploads)
 ```
 
-### Agent Responsibilities
+The orchestrator creates or loads a project session, executes each phase in sequence, and passes upstream phase output to dependent agents. Session state, document records, structured project intelligence, user roles, grants, opportunities, and review history are stored by SQLAlchemy models. The React application calls the API and consumes streamed chat events rather than invoking agents directly.
 
-| Agent                          | Responsibility                                                                                     |
-| ------------------------------ | -------------------------------------------------------------------------------------------------- |
-| Orchestrator Agent             | Coordinates workflow phases, routes tasks, manages execution, and maintains project state          |
-| Requirements Gathering Agent   | Captures stakeholder input and produces structured requirements                                    |
-| Process Mapping Agent          | Maps business processes and identifies current-state, future-state, and integration considerations |
-| Solution Design Agent          | Produces solution design documentation covering configurations, integrations, and design decisions |
-| QA Testing Agent               | Generates QA test cases based on requirements and solution design                                  |
-| UAT Testing Agent              | Creates business-focused UAT scenarios aligned with requirements and user workflows                |
-| Training & Documentation Agent | Produces training materials, user guides, and process documentation                                |
+The CLI entry point exposes the same orchestrator for an interactive full workflow or individual phase execution. It does not create an authenticated organization context.
 
-### Supporting Components
+## What it delivers
 
-| Component                   | Role                                                                                                            |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Memory & Session Management | Maintains project sessions, context, and reusable knowledge                                                     |
-| Tools & Capabilities        | Provides ERP knowledge retrieval, web research, document generation, process visualization, and test generation |
-| Observability               | Provides structured logging, tracing, and performance monitoring                                                |
-| API Layer                   | Provides authentication, project management, chat, feedback, health, and document endpoints                     |
-| Web Interface               | Provides the user-facing interface for interacting with the ERP Consultant AI system                            |
+A complete workflow can produce:
 
----
+- A requirements register and requirements discovery workbook.
+- AS-IS/TO-BE process maps.
+- A solution-design document with configuration, integration, and decision information.
+- QA test-case specifications.
+- UAT test specifications.
+- ERP user manuals or training material.
+- A project report and per-phase diagnostic information.
+- Structured requirements, process steps, solution decisions, test cases, training steps, issues, baselines, and trace links in the workspace.
+- Tender responses for opportunities when that workflow is used.
 
-## Technical Stack
+Documents are Word `.docx` files. Project state and generated-document metadata are persisted in the configured database.
 
-| Technology                           | Role                                              |
-| ------------------------------------ | ------------------------------------------------- |
-| Python 3.10+                         | Application, agents, tools, and orchestration     |
-| FastAPI                              | Web API and application server                    |
-| Google Gemini API                    | Primary LLM for reasoning and structured output   |
-| SQLAlchemy                           | Database access and persistence                   |
-| PostgreSQL                           | Persistent application data                       |
-| Pydantic                             | Structured data validation and LLM output schemas |
-| InMemorySessionService + Memory Bank | Project sessions and consulting context           |
-| SerpAPI                              | Web research and external information retrieval   |
-| Structlog                            | Structured application logging                    |
-| Pytest                               | Unit, integration, and evaluation testing         |
-| HTML, CSS, JavaScript                | User-facing web interface                         |
-| Render                               | Application hosting and deployment                |
+## How it differs from general chat and template tools
 
----
+General chat assistants can draft an ERP document, but do not by themselves maintain the project lifecycle, phase prerequisites, database-backed revision history, or role boundaries. Static template sets provide format but require a consultant to supply and coordinate all content.
 
-## Features
+Tarzyna keeps the workflow in executable agents and shared project state. It uses upstream output as downstream context, converts agent output into structured records, and provides separate views for consultants and ERP users.
 
-### Multi-Agent Orchestration
+The more specific differentiators are trace links from requirements through process, design, test, and training records; version history for requirements, process steps, and solution decisions; and consultant review actions that revise, record actual outcomes, report failures, mark work complete, confirm completion, or reopen items. Generated documents and project state remain tied to the same database-backed workspace instead of each prompt response existing as an isolated artifact.
 
-* Central orchestrator for ERP consulting workflows
-* Specialized agents for each consulting phase
-* Sequential workflow execution
-* Project state maintained across phases
-* Structured outputs for downstream processing
+## Technology stack
 
-### ERP Consulting Capabilities
+| Area | Technology | Role |
+| --- | --- | --- |
+| API | Python, FastAPI, Uvicorn | HTTP API, streaming chat, static frontend serving |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS | Project and ERP-user workspaces |
+| LLM | Gemini, Groq, OpenAI, Anthropic, NVIDIA NIM | Configurable provider fallback and structured generation |
+| Data | SQLAlchemy, Alembic | Database models and migrations |
+| Databases | SQLite, PostgreSQL | Local persistence and production persistence |
+| Storage | boto3 with S3-compatible services | Project upload storage |
+| Documents | python-docx, ReportLab, PyPDF | Word document generation and document-related processing |
+| Authentication | JWT, bcrypt, CSRF cookies | Account login and state-changing request protection |
+| Search | SerpAPI | Optional web research |
+| Logging | structlog, OpenTelemetry libraries | Structured logs and tracing support |
+| Testing | pytest, Vitest, Testing Library | Backend and frontend test suites |
+| Deployment | Docker, Render configuration | Multi-stage build and web-service deployment |
 
-* Requirements gathering
-* Business process mapping
-* Solution design
-* QA testing
-* UAT testing
-* Training material generation
-* ERP knowledge retrieval
-* Web research
+## Getting started
 
-### Project Management
+### Prerequisites
 
-* User accounts
-* Project creation
-* Project sessions
-* Project status tracking
-* Phase progress tracking
-* Project archiving
-* Generated document management
-* User feedback
+- Python 3.12 for the Docker build; Python 3.10 or newer is the documented source compatibility target.
+- Node.js 22 for the frontend Docker build and for frontend development.
+- One fully configured LLM provider: API key plus model identifier.
+- A JWT signing secret of at least 32 characters.
+- PostgreSQL is optional for local development; SQLite is the default.
+- Object storage is optional; upload endpoints remain unavailable unless it is configured.
 
-### Memory & Context
+### Install the backend
 
-* Session-based project continuity
-* Project-specific context
-* Long-term memory for reusable knowledge
-* Context management for large consulting workflows
-
-### Web Application
-
-The deployed application provides a browser-based interface for interacting with the agent.
-
-Live application:
-
-https://erpconsultant-ai.onrender.com/
-
-The interface is served directly by the FastAPI application and communicates with the application's API endpoints.
-
-### Observability
-
-* Structured application logging
-* Request correlation IDs
-* Error handling and standardized API responses
-* Health and readiness endpoints
-* Agent execution tracing
-* Performance monitoring
-
----
-
-## Quick Start
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/James-Muguro/erp-consultant-agent.git
-
-cd erp-consultant-agent
-```
-
-### 2. Create the Python Environment
+Windows:
 
 ```bash
 python -m venv .venv
-```
-
-Activate it on Linux/macOS:
-
-```bash
-source .venv/bin/activate
-```
-
-Activate it on Windows:
-
-```bash
 .venv\Scripts\activate
+python -m pip install -r requirements.txt
 ```
 
-Install dependencies:
+Unix-style shell:
 
 ```bash
-pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-### 3. Configure Environment Variables
+### Configure the environment
 
-Copy the environment template:
+Copy the repository template on Windows:
+
+```bash
+copy .env.example .env
+```
+
+Copy it on Unix-style shells:
 
 ```bash
 cp .env.example .env
 ```
 
-Configure the required environment variables in `.env`.
+Use the `.env.example` template as the source of names and defaults. No real credentials are included here or in the repository README.
 
-Example:
+**Minimum to run:** set `JWT_SECRET_KEY`, set `DATABASE_URL` if you are not using the SQLite default, and fully configure at least one LLM provider with both its API-key variable and model variable. Email delivery and S3-compatible object storage are optional.
 
-```env
-GEMINI_API_KEY="your_gemini_api_key"
-SERPAPI_API_KEY="your_serpapi_api_key"
-API_AUTH_KEY="your_generated_secret"
-```
+Core groups of environment variables:
 
-Generate a strong secret:
+| Names | Purpose |
+| --- | --- |
+| `JWT_SECRET_KEY` | Required secret for signing HS256 access tokens. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini provider credentials and model. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Groq provider credentials and model. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | OpenAI provider credentials and model. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Anthropic provider credentials and model. |
+| `NVIDIA_API_KEY`, `NVIDIA_BASE_URL`, `NVIDIA_MODEL` | NVIDIA NIM provider credentials and model routing. |
+| `LLM_PROVIDER_ORDER` | Ordered provider fallback list. |
+| `SERPAPI_API_KEY`, `ENABLE_GOOGLE_SEARCH` | SerpAPI credential and web-search feature gate. |
+| `DATABASE_URL` | SQLAlchemy database URL; SQLite is the default. |
+| `S3_BUCKET_NAME`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`, `S3_ENDPOINT_URL`, `MAX_UPLOAD_SIZE_MB` | S3-compatible object storage and upload limit. |
+| `ALLOWED_ORIGINS`, `TRUSTED_PROXY_HOPS`, `FRONTEND_BASE_URL` | CORS, proxy, and deployed frontend-link configuration. |
+| `EMAIL_DELIVERY_ENABLED`, `EMAIL_PROVIDER` | Enables email and selects `smtp` or `http_api`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_ADDRESS`, `SMTP_USE_TLS`, `SMTP_USE_SSL` | SMTP email transport. |
+| `EMAIL_HTTP_API_URL`, `EMAIL_HTTP_API_KEY`, `EMAIL_HTTP_FROM_ADDRESS`, `EMAIL_HTTP_FROM_NAME`, `EMAIL_HTTP_BODY_TEMPLATE`, `EMAIL_HTTP_EXTRA_HEADERS`, `EMAIL_HTTP_AUTH_HEADER_NAME`, `EMAIL_HTTP_AUTH_HEADER_PREFIX` | HTTP email transport. |
+| `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS`, `PENDING_AUTH_EXPIRE_MINUTES` | Authentication token lifetimes. |
+| `OTP_LENGTH`, `OTP_EXPIRE_MINUTES`, `OTP_MAX_ATTEMPTS`, `OTP_RESEND_INTERVAL_SECONDS` | Email MFA behavior. |
+| `EMAIL_VERIFICATION_EXPIRE_HOURS`, `PASSWORD_RESET_EXPIRE_MINUTES` | Verification and reset-token lifetimes. |
+| `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_LOCKOUT_DURATION_MINUTES` | Progressive login lockout. |
+| `AUTH_COOKIE_*` | Refresh/CSRF cookie configuration. |
+| `OUTPUT_DIR`, `LOGS_DIR`, `LOG_LEVEL`, `LOG_FORMAT` | Generated-file locations and logging. |
 
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
+The settings loader also accepts generation, timeout, memory, and request-size controls defined in `src/config/settings.py`.
 
-### 4. Run the Application
+### Run locally
 
-Run the CLI:
-
-```bash
-python src/main.py
-```
-
-Run the web application:
-
-```bash
-python -m src.orchestrator_api
-```
-
-The web application will be available locally at:
-
-```text
-http://127.0.0.1:8000
-```
-
----
-
-## Usage Examples
-
-### Example 1: Start a Project and Gather Requirements
-
-```python
-from src.agents.requirements_agent import requirements_agent
-from src.memory import agent_memory
-
-session_id = agent_memory.create_project(
-    project_name="SAP S/4HANA Implementation",
-    module="FI"
-)
-
-result = requirements_agent.gather_requirements(
-    session_id=session_id,
-    project_name="SAP S/4HANA Implementation",
-    module="Finance - Accounts Payable",
-    stakeholder_input="We need automated three-way matching between purchase orders, goods receipts, and vendor invoices.",
-    erp_system="SAP S/4HANA"
-)
-```
-
-### Example 2: Generate QA Test Cases
-
-```python
-from src.agents.testing_agents import qa_testing_agent
-
-result = qa_testing_agent.generate_test_cases(
-    session_id=session_id,
-    solution_design={
-        "configurations": [],
-        "integrations": []
-    },
-    module="MM",
-    scope="comprehensive"
-)
-```
-
-### Example 3: Start a Project Through the Orchestrator
-
-```python
-from src.orchestrator import orchestrator
-
-result = orchestrator.start_project(
-    project_name="SAP S/4HANA Implementation",
-    module="FI",
-    erp_system="SAP S/4HANA"
-)
-```
-
----
-
-## Testing
-
-Run the complete test suite:
+Apply migrations, then start the API:
 
 ```bash
-pytest
+alembic upgrade head
+uvicorn src.orchestrator_api:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Run with coverage:
+The combined application is available at `http://127.0.0.1:8000`. API documentation is at `/docs`.
+
+For frontend development, install and start Vite in a second terminal:
 
 ```bash
-pytest --cov=src tests/
+cd frontend
+npm ci
+npm run dev
 ```
 
-Run a specific test suite:
+The Vite server proxies `/api`, `/health`, and `/ready` to the FastAPI server.
+
+The CLI workflow is also available:
 
 ```bash
-pytest tests/test_requirements_agent.py
+python src/main.py workflow --project-name "Example Implementation" --module "FI" --input "Describe the stakeholder requirements"
 ```
 
-The test suite covers:
+The demo script:
 
-* Individual agent behavior
-* Orchestrator workflows
-* Authentication
-* Multi-user session isolation
-* API functionality
-* Structured output validation
-* Evaluation metrics
-* Production API behavior
-
----
-
-## Evaluation
-
-The project includes automated evaluation metrics for assessing agent output quality.
-
-Current evaluation areas include:
-
-* Requirements completeness
-* Test case coverage
-* Documentation quality
-* Agent performance
-* Workflow execution
-
-The project includes a 170-point evaluation framework with a 70% pass threshold.
-
-See:
-
-```text
-tests/evaluation_metrics.py
+```bash
+python demo.py
 ```
 
-for the evaluation implementation.
+### Run tests
 
----
+Backend:
 
-## Project Structure
-
-```text
-erp-consultant-agent/
-
-├── src/
-│   ├── orchestrator.py
-│   ├── main.py
-│   ├── orchestrator_api.py
-│   │
-│   ├── agents/
-│   │   ├── requirements_agent.py
-│   │   ├── process_mapping_agent.py
-│   │   ├── solution_design_agent.py
-│   │   ├── testing_agents.py
-│   │   └── training_agent.py
-│   │
-│   ├── models/
-│   │   └── ...
-│   │
-│   ├── tools/
-│   │   └── ...
-│   │
-│   ├── memory/
-│   │   └── ...
-│   │
-│   ├── auth/
-│   │   └── ...
-│   │
-│   ├── db/
-│   │   └── ...
-│   │
-│   ├── utils/
-│   │   └── ...
-│   │
-│   └── config/
-│       └── ...
-│
-├── tests/
-│   ├── test_requirements_agent.py
-│   ├── test_orchestrator.py
-│   ├── evaluation_metrics.py
-│   └── run_tests.py
-│
-├── docs/
-│   ├── architecture.md
-│   ├── user_guide.md
-│   └── SUBMISSION.md
-│
-├── ui/
-│   ├── index.html
-│   ├── app.js
-│   └── style.css
-│
-├── demo.py
-├── requirements.txt
-└── README.md
+```bash
+pytest -q tests/
 ```
 
----
+Focused backend run without external-API or timing tests:
 
-## Engineering Design Decisions
+```bash
+pytest -q -m "not api and not timing" tests/
+```
 
-### Multi-Agent Architecture
+Backend coverage:
 
-Specialized agents handle individual ERP consulting activities rather than placing the entire workflow inside one monolithic agent.
+```bash
+pytest -q --cov=src --cov-report=html --cov-report=term-missing tests/
+```
 
-This separation allows each agent to focus on its specific responsibility and produce outputs suited to the next stage of the workflow.
+Frontend:
 
-### Structured LLM Output
+```bash
+cd frontend
+npm run test
+npm run build
+npm run lint
+```
 
-Pydantic schemas provide validation for structured agent outputs.
+## Typical usage
 
-This improves consistency and allows downstream components to process agent results programmatically.
+1. Sign up and verify the account if email delivery is enabled.
+2. Sign in and create or open a project workspace.
+3. Enter the project name, ERP system, module, initial stakeholder input, process name, and user roles.
+4. Run the requirements phase, then execute later phases as upstream prerequisites become available.
+5. Review structured requirements, process steps, solution decisions, test cases, and training steps.
+6. Download or review generated `.docx` documents.
+7. Upload supporting documents and request consistency checks or project reports.
+8. Assign ERP-user artifact grants and respond to issues or review requests in the project or inbox.
 
-### Session and Memory Management
-
-Project sessions preserve context across multiple interactions and workflow phases.
-
-The memory layer also supports reusable consulting knowledge and context management.
-
-### API Authentication
-
-The application includes user authentication and protected API endpoints.
-
-Users authenticate before accessing protected project and consulting functionality. The application also uses an API authentication secret for server-level protection where configured.
-
-### Observability
-
-Structured logging, request IDs, health checks, readiness checks, and error handling provide visibility into application behavior and simplify troubleshooting.
-
----
+For the opportunity workflow, a business-development user creates an opportunity, records requirements, extracts or revises a terms-of-reference draft, generates a response, finalizes it, and can mark the opportunity won.
 
 ## Deployment
 
-The application is currently deployed using Render.
+The Docker build has two stages:
 
-Live application:
+- Node 22 builds `frontend/dist`.
+- Python 3.12 installs `requirements.txt`, copies the application and frontend build, then runs Alembic and Uvicorn on `$PORT`.
 
-https://erpconsultant-ai.onrender.com/
+Local container flow:
 
-The deployed service runs the FastAPI application and serves the user interface from the same application.
+```bash
+docker build -t tarzyna .
+docker run --env-file .env -p 8000:8000 tarzyna
+```
 
-Production deployment requires the appropriate environment variables and external services configured in the hosting environment.
+The repository includes `render.yaml` for deploying Tarzyna as a Docker web service. Render uses `/ready` as the health check so deployment waits for database readiness. Configure the deployment secrets and database URL through the host. The Docker startup command runs `alembic upgrade head` before Uvicorn.
 
----
+## Project structure
 
-## Project Highlights
+```text
+src/
+  main.py                 CLI entry point
+  orchestrator.py         Six-phase workflow coordinator
+  orchestrator_api.py     FastAPI application and primary API routes
+  agents/                 Requirements, process, design, testing, and training agents
+  api/                    Opportunity, attention, grant, and ERP-user routers
+  auth/                   Authentication, RBAC, permissions, and tenant access
+  db/                     SQLAlchemy models and database engine
+  memory/                 Session state and project memory
+  models/                 Pydantic output schemas
+  services/               Project intelligence, consistency, issues, and support workflows
+  storage/                S3-compatible object storage
+  tools/                  ERP knowledge, extraction, document generation, search, and test tools
+  utils/                  LLM routing, prompts, logging, and resilience
+frontend/src/             React routes, pages, components, API clients, and tests
+tests/                    Backend pytest suites and evaluation tooling
+migrations/               Alembic migration history
+docs/                     Architecture and user documentation
+output/                   Local session, document, log, and memory artifacts
+templates/                Repository templates
+```
 
-* Multi-agent architecture for ERP consulting workflows
-* 6 specialized consulting agents
-* Structured LLM outputs using Pydantic schemas
-* Requirements, process mapping, solution design, QA, UAT, and training workflows
-* Web-based user interface
-* User authentication
-* Multi-user project isolation
-* Persistent feedback
-* Generated consulting documents
-* Structured logging and request tracing
-* Health and readiness endpoints
-* Automated unit and integration testing
-* 170-point evaluation framework
+## Vision and roadmap
 
----
+Tarzyna is built to become a connected ERP consulting workspace that carries project context and decision history across requirements, design, testing, training, and stakeholder review. Its longer-term direction is to make ERP implementation knowledge reusable across projects while keeping consultant review and human approval in the workflow.
 
-## Limitations and Current Status
+### Known gaps
 
-### Current Limitations
+The following items are not established as complete implementations and should not be treated as working features:
 
-* Some evaluation metrics are indicative and are not independently benchmarked
-* Live API tests require valid external API credentials
-* Some memory functionality remains process-dependent
-* Free hosting environments have resource and cold-start limitations
-* AI-generated consulting outputs require professional review before use in production ERP projects
+- Extend ERP-user questionnaire submissions into the structured requirements register. The current endpoint records the submitted answers and explicitly does not yet convert them into requirements.
+- Complete broad multi-region deployment hardening. The Render configuration is a single Docker web service and uses `/ready` for database-dependent readiness.
+- Move from IP-based rate limiting to a per-account quota that does not share one bucket across users behind the same NAT.
+- Expand text-only process maps and static ERP knowledge with richer diagrams and maintained, broader ERP coverage.
+- Expand browser-level UI verification beyond the existing component, API, and frontend unit tests.
+- Complete broad multi-language support.
 
-### Status
+## Licence
 
-The project is actively undergoing production hardening and frontend development.
-
-The deployed application is available for testing at:
-
-https://erpconsultant-ai.onrender.com/
-
----
-
-## License
-
-This project is licensed under the MIT License.
-
-See the `LICENSE` file for the full license terms.
+This project is licensed under the MIT Licence. See [LICENSE](LICENSE).
