@@ -168,7 +168,11 @@ async def lifespan(app: FastAPI):
     startup_logger.info("ERP Orchestrator API shutting down")
 
 
-app = FastAPI(title="ERP Orchestrator API", lifespan=lifespan)
+app = FastAPI(
+    title="Tarzyna",
+    description="Tarzyna ERP consulting workflow API.",
+    lifespan=lifespan,
+)
 
 from src.api import (  # noqa: E402
     erp_user_api, grants_api, attention_api, opportunity_api,

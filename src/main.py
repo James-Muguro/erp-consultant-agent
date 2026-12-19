@@ -1,5 +1,5 @@
 """
-Main entry point for ERP Consultant AI Agent
+Main entry point for Tarzyna
 """
 import argparse
 import json
@@ -15,7 +15,7 @@ def print_banner():
     banner = """
 ╔══════════════════════════════════════════════════════════════╗
 ║                                                              ║
-║          ERP CONSULTANT AI AGENT                             ║
+║                         TARZYNA                              ║
 ║          Multi-Agent System for ERP Projects                 ║
 ║                                                              ║
 ╚══════════════════════════════════════════════════════════════╝
@@ -203,7 +203,7 @@ def main():
     print_banner()
     
     parser = argparse.ArgumentParser(
-        description='ERP Consultant AI Agent - Multi-Agent System for ERP Projects'
+        description='Tarzyna - Multi-Agent System for ERP Projects'
     )
     
     subparsers = parser.add_subparsers(dest='command', help='Command to execute')

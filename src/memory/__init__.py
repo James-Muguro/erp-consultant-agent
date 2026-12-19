@@ -1,5 +1,5 @@
 """
-Unified memory interface for ERP Consultant Agent.
+Unified memory interface for Tarzyna.
 """
 from __future__ import annotations
 

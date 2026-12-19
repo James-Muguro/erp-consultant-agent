@@ -178,7 +178,7 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------ #
     # Application
     # ------------------------------------------------------------------ #
-    project_name: str = Field(default="ERP Consultant Agent")
+    project_name: str = Field(default="Tarzyna")
     environment: str = Field(default="development")
     frontend_base_url: Optional[str] = Field(
         default=None,

@@ -1,5 +1,5 @@
 """
-Interactive demo script for ERP Consultant AI Agent
+Interactive demo script for Tarzyna
 """
 from src.orchestrator import orchestrator
 from src.utils.logger import setup_logging
@@ -16,7 +16,7 @@ def print_section(title):
 def demo_simple_workflow():
     """Run a simple demo workflow"""
     
-    print_section("🚀 ERP CONSULTANT AI AGENT - DEMO")
+    print_section("🚀 TARZYNA - DEMO")
     
     print("This demo will run through a complete ERP consulting project")
     print("for implementing Accounts Payable in SAP S/4HANA\n")

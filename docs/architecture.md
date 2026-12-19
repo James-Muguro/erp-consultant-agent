@@ -1,8 +1,8 @@
-# ERP Consultant AI Agent - Architecture Documentation
+# Tarzyna - Architecture Documentation
 
 ## Overview
 
-The ERP Consultant AI Agent is a sophisticated multi-agent system designed to automate and enhance ERP consulting workflows from requirements gathering through user training.
+Tarzyna is a sophisticated multi-agent system designed to automate and enhance ERP consulting workflows from requirements gathering through user training.
 
 ## System Architecture
 

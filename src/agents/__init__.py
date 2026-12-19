@@ -1,5 +1,5 @@
 """
-Specialized ERP Consultant Agents.
+Specialized Tarzyna agents.
 
 Exposes the six agent classes and their module-level singletons. The
 singletons are the intended consumers for the orchestrator and API

@@ -1,4 +1,4 @@
-# ERP Consultant Agent - Orchestration & Unified Interaction Design
+# Tarzyna - Orchestration & Unified Interaction Design
 
 This document provides a design for integrating your existing specialized agents into a coordinated orchestration system with a unified user interface. It covers the architecture, agents orchestration patterns, key components, interactions, and recommended enhancements for reasoning and knowledge retrieval.
 

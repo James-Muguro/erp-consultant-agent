@@ -1,4 +1,4 @@
-# ERP Consultant AI Agent - User Guide
+# Tarzyna - User Guide
 
 ## Table of Contents
 1. [Introduction](#introduction)
@@ -13,7 +13,7 @@
 
 ## Introduction
 
-The ERP Consultant AI Agent is your AI-powered assistant for ERP implementation projects. It automates the entire consulting lifecycle:
+Tarzyna is your AI-powered assistant for ERP implementation projects. It automates the entire consulting lifecycle:
 
 ✅ **Requirements Gathering** - Transform stakeholder inputs into structured requirements  
 ✅ **Process Mapping** - Create detailed business process maps  

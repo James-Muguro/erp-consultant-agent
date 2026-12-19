@@ -1,9 +1,9 @@
-# ERP Consultant AI Agent - Capstone Project 
+# Tarzyna - Capstone Project
 
 ## Project Information
 
 **Track:** Enterprise Agents  
-**Project Name:** ERP Consultant AI Agent  
+**Project Name:** Tarzyna
 **Submitted By:** James Muguro 
 **Date:** November 2025  
 **Repository:** https://github.com/James-Muguro/erp-consultant-agent.git
@@ -37,7 +37,7 @@ An intelligent **Multi-Agent System** that automates the complete ERP consulting
 
 ### Key Capabilities
 
-The ERP Consultant AI Agent provides six specialized agents working in concert:
+Tarzyna provides six specialized agents working in concert:
 
 1. **Requirements Gathering Agent** - Transforms stakeholder inputs into structured requirement documents
 2. **Process Mapping Agent** - Creates detailed AS-IS and TO-BE business process maps
@@ -350,7 +350,7 @@ Error handling, logging, testing, and documentation make this a deployable solut
 
 ## Conclusion
 
-The ERP Consultant AI Agent demonstrates the power of multi-agent systems for enterprise workflows. By combining specialized agents, domain knowledge, persistent memory, and comprehensive evaluation, it delivers measurable business value:
+Tarzyna demonstrates the power of multi-agent systems for enterprise workflows. By combining specialized agents, domain knowledge, persistent memory, and comprehensive evaluation, it delivers measurable business value:
 
 **📊 50-70% reduction in documentation time**  
 **📈 Consistent, high-quality deliverables**  

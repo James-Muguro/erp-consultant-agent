@@ -1,5 +1,5 @@
 """
-Custom tools and factory instances for the ERP Consultant Agent.
+Custom tools and factory instances for Tarzyna.
 
 Package role
 ------------
