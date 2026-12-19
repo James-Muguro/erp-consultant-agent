@@ -42,6 +42,12 @@ import type {
 } from "../types";
 import { parseSseChunk } from "./sse";
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "").trim().replace(/\/+$/, "");
+
+function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
 const TOKEN_KEY = "erp_agent_token";
 const TOKEN_EXPIRES_KEY = "erp_agent_token_expires_at";
 
@@ -369,7 +375,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     // credentials: "include" is required so the browser sends and
     // stores the refresh and CSRF cookies on auth endpoints. It is
     // harmless on endpoints that do not use cookies.
-    res = await fetch(path, {
+    res = await fetch(apiUrl(path), {
       ...options,
       headers,
       credentials: "include",
@@ -454,7 +460,7 @@ async function fetchAndDownload(
   const token = getToken();
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(apiUrl(path), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       credentials: "include",
     });
@@ -492,7 +498,7 @@ function uploadFile(
     const xhr = new XMLHttpRequest();
     const form = new FormData();
     form.append("file", file);
-    xhr.open("POST", path);
+    xhr.open("POST", apiUrl(path));
     xhr.withCredentials = true;
     const token = getToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -833,7 +839,7 @@ export const api = {
     let response: Response;
     try {
       response = await fetch(
-        `/api/organizations/${encodeURIComponent(organizationId)}/projects/${encodeURIComponent(sessionId)}/${collection}/${encodeURIComponent(documentId)}/download`,
+        apiUrl(`/api/organizations/${encodeURIComponent(organizationId)}/projects/${encodeURIComponent(sessionId)}/${collection}/${encodeURIComponent(documentId)}/download`),
         {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           credentials: "include",
@@ -924,7 +930,7 @@ export const api = {
     form.append("file", file);
     let response: Response;
     try {
-      response = await fetch("/api/auth/profile-picture", {
+      response = await fetch(apiUrl("/api/auth/profile-picture"), {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: form,
@@ -1085,7 +1091,7 @@ export const api = {
     const form = new FormData();
     form.append("file", file);
     const res = await fetch(
-      `/api/opportunities/${encodeURIComponent(opportunityId)}/tor`,
+      apiUrl(`/api/opportunities/${encodeURIComponent(opportunityId)}/tor`),
       {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1133,7 +1139,7 @@ export const api = {
   downloadTenderResponse: async (opportunityId: string, filename: string) => {
     const token = getToken();
     const res = await fetch(
-      `/api/opportunities/${encodeURIComponent(opportunityId)}/tender-response/download`,
+      apiUrl(`/api/opportunities/${encodeURIComponent(opportunityId)}/tender-response/download`),
       {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         credentials: "include",
@@ -1309,7 +1315,7 @@ export const api = {
     let res: Response;
     try {
       res = await fetch(
-        `/api/projects/${sessionId}/documents/${encodeURIComponent(filename)}`,
+        apiUrl(`/api/projects/${sessionId}/documents/${encodeURIComponent(filename)}`),
         {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           credentials: "include",
@@ -1507,7 +1513,7 @@ export const api = {
 
     let res: Response;
     try {
-      res = await fetch("/api/chat/stream", {
+      res = await fetch(apiUrl("/api/chat/stream"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

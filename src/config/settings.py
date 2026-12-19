@@ -222,6 +222,11 @@ class Settings(BaseSettings):
         default="http://localhost:3000,http://localhost:8000",
         description="Comma-separated list of allowed CORS origins",
     )
+    csrf_trusted_origins: Optional[str] = Field(
+        default=None,
+        description="Comma-separated origins trusted for cookie-authenticated CSRF requests. "
+                    "Defaults to allowed_origins when unset.",
+    )
     trusted_proxy_hops: int = Field(
         default=0, ge=0,
         description="Number of trusted reverse proxies in front of the app.",
@@ -524,6 +529,13 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
+    @property
+    def csrf_trusted_origins_list(self) -> List[str]:
+        origins = self.csrf_trusted_origins
+        if origins is None:
+            return self.allowed_origins_list
+        return [origin.strip() for origin in origins.split(",") if origin.strip()]
 
     @property
     def object_storage_configured(self) -> bool:

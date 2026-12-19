@@ -170,6 +170,12 @@ def verify_csrf(request: Request) -> None:
     """
     cookie_name = settings.auth_csrf_cookie_name
     header_name = settings.auth_csrf_header_name
+    origin = request.headers.get("Origin")
+    if origin and origin not in settings.csrf_trusted_origins_list:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF check failed.",
+        )
     cookie_value = request.cookies.get(cookie_name)
     header_value = request.headers.get(header_name)
     if not cookie_value or not header_value:
