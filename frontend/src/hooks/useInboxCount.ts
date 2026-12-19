@@ -6,7 +6,7 @@ import { useCapabilities } from "../auth/useCapabilities";
 const POLL_INTERVAL_MS = 60_000;
 
 /**
- * Pending attention item count for the current user's inbox.
+ * Unread attention item count for the current user's inbox.
  *
  * Refreshes on mount, on window focus, on the `inbox-changed` event, and
  * on a 60-second interval while the caller holds `inbox:read`. The
@@ -31,7 +31,7 @@ export function useInboxCount() {
     }
     try {
       const res = await api.getInboxCount();
-      setCount(res.pending);
+      setCount(res.unread ?? res.pending);
     } catch {
       // Silent: the badge is not security-critical and a transient
       // failure should not spam the console.
@@ -49,7 +49,7 @@ export function useInboxCount() {
       if (cancelled) return;
       try {
         const res = await api.getInboxCount();
-        if (!cancelled) setCount(res.pending);
+        if (!cancelled) setCount(res.unread ?? res.pending);
       } catch {
         // Silent.
       }

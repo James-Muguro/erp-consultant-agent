@@ -11,6 +11,8 @@ import { RequireArtifactGrant } from "./RequireArtifactGrant";
 import { OpportunityListPage } from "../pages/OpportunityListPage";
 import { OpportunityWorkspacePage } from "../pages/OpportunityWorkspacePage";
 import { CaseStudyPage } from "../pages/CaseStudyPage";
+import { InboxPage } from "./InboxPage";
+import { InboxDetailPage } from "./InboxDetailPage";
 
 /**
  * Single source of truth for authenticated route metadata.
@@ -55,6 +57,18 @@ export interface RouteConfig {
  * ones they would otherwise be shadowed by.
  */
 export const ROUTES: RouteConfig[] = [
+  {
+    path: "/inbox/:itemId",
+    element: <InboxDetailPage />,
+    hasWorkspace: false,
+    requiredCapability: "inbox:read",
+  },
+  {
+    path: "/inbox",
+    element: <InboxPage />,
+    hasWorkspace: false,
+    requiredCapability: "inbox:read",
+  },
   // `/` and `/settings` are intentionally ungated. They are shared
   // surfaces every authenticated user can reach; the backend does not
   // require a capability to serve them either.
@@ -191,6 +205,15 @@ export const ROUTES: RouteConfig[] = [
     path: "/erp/p/:sessionId/training-materials",
     element: (
       <RequireArtifactGrant artifact="training_materials">
+        <ErpUserWorkspace />
+      </RequireArtifactGrant>
+    ),
+    hasWorkspace: false,
+  },
+  {
+    path: "/erp/p/:sessionId/project-documents",
+    element: (
+      <RequireArtifactGrant artifact="uploaded_documents">
         <ErpUserWorkspace />
       </RequireArtifactGrant>
     ),

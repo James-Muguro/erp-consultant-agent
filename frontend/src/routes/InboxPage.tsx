@@ -71,6 +71,33 @@ export function InboxPage() {
     }
   }
 
+  async function toggleRead(item: InboxItem) {
+    setActing(item.id);
+    setError(null);
+    try {
+      if (item.read_at) {
+        await api.markInboxItemUnread(item.id);
+      } else {
+        await api.markInboxItemRead(item.id);
+      }
+      setItems((current) =>
+        current.map((entry) =>
+          entry.id === item.id
+            ? {
+                ...entry,
+                read_at: item.read_at ? null : new Date().toISOString(),
+              }
+            : entry,
+        ),
+      );
+      window.dispatchEvent(new Event("inbox-changed"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not update read state.");
+    } finally {
+      setActing(null);
+    }
+  }
+
   async function retry() {
     // Refresh both the item list and the header count so a transient
     // failure does not leave either surface stale.
@@ -133,6 +160,10 @@ export function InboxPage() {
               key={item.id}
               item={item}
               onResolve={view === "pending" ? resolve : undefined}
+              onToggleRead={(id) => {
+                const selected = items.find((entry) => entry.id === id);
+                if (selected) void toggleRead(selected);
+              }}
               busy={acting === item.id}
             />
           ))}

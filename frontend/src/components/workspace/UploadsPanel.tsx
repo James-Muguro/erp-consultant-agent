@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, FileText, Trash2, Upload } from "lucide-react";
+import { Download, FileText, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "../../api/client";
-import type { UploadedDocument } from "../../types";
+import type { UploadConfig, UploadedDocument } from "../../types";
 import { EmptyRow, ErrorRow, LoadingRow } from "./shared";
 
 function formatSize(bytes: number): string {
@@ -23,9 +23,11 @@ function formatSize(bytes: number): string {
  */
 export function UploadsPanel({ sessionId }: { sessionId: string }) {
   const [documents, setDocuments] = useState<UploadedDocument[]>([]);
+  const [uploadConfig, setUploadConfig] = useState<UploadConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadsUnavailable, setUploadsUnavailable] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -38,9 +40,13 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const { documents: items } = await api.listUploads(sessionId);
+        const [{ documents: items }, config] = await Promise.all([
+          api.listUploads(sessionId),
+          api.getUploadConfig(sessionId),
+        ]);
         if (cancelled) return;
         setDocuments(items);
+        setUploadConfig(config);
         setLoadError(null);
       } catch (err) {
         if (cancelled) return;
@@ -65,12 +71,45 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
     setReloadToken((n) => n + 1);
   }, []);
 
-  async function handleFileChosen(file: File | undefined) {
+  async function handleFileChosen(file: File | undefined, replaceId?: string) {
     if (!file) return;
     setUploadError(null);
+    if (!uploadConfig) {
+      setUploadError("Upload limits are unavailable. Reload the document list and try again.");
+      return;
+    }
+    if (file.size > uploadConfig.max_upload_size_mb * 1024 * 1024) {
+      setUploadError(
+        `This file exceeds the ${uploadConfig.max_upload_size_mb} MB upload limit.`,
+      );
+      return;
+    }
+    const extension = `.${file.name.split(".").pop()?.toLowerCase() ?? ""}`;
+    if (!uploadConfig.extensions.includes(extension)) {
+      setUploadError(
+        `Unsupported file type. Allowed types: ${uploadConfig.extensions.join(", ")}.`,
+      );
+      return;
+    }
+    const expectedMime: Record<string, string[]> = {
+      ".pdf": ["application/pdf"],
+      ".docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      ".txt": ["text/plain"],
+      ".md": ["text/markdown", "text/plain"],
+    };
+    if (file.type && !expectedMime[extension]?.includes(file.type.toLowerCase())) {
+      setUploadError("The selected file's type does not match its filename.");
+      return;
+    }
     setUploading(true);
+    setUploadProgress(0);
     try {
-      await api.uploadDocument(sessionId, file);
+      const onProgress = (percent: number) => setUploadProgress(percent);
+      if (replaceId) {
+        await api.replaceUpload(sessionId, replaceId, file, onProgress);
+      } else {
+        await api.uploadDocument(sessionId, file, onProgress);
+      }
       setReloadToken((n) => n + 1);
     } catch (err) {
       // 503 is the backend's explicit "object storage isn't configured"
@@ -85,6 +124,7 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
       );
     } finally {
       setUploading(false);
+      setUploadProgress(0);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
@@ -93,7 +133,7 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
     setRowError(null);
     setDownloadingId(doc.id);
     try {
-      await api.downloadUpload(sessionId, doc.id, doc.filename);
+      await api.downloadUpload(sessionId, doc.id);
     } catch (err) {
       setRowError(
         err instanceof Error ? err.message : "Could not download the document.",
@@ -125,13 +165,13 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
     }
   }
 
-  const uploadDisabled = uploading || uploadsUnavailable;
+  const uploadDisabled = uploading || uploadsUnavailable || !uploadConfig;
 
   return (
     <div>
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-ink-muted">
-          Upload project documents (PDF, DOCX, TXT, MD) for agents to reference in later phases.
+          Upload project documents ({uploadConfig?.extensions.join(", ") ?? "loading types"}) for agents to reference in later phases.
         </p>
         <label
           className={`flex shrink-0 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium text-white transition-colors sm:py-2 ${
@@ -145,7 +185,7 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,.md"
+            accept={uploadConfig?.extensions.join(",")}
             className="hidden"
             disabled={uploadDisabled}
             onChange={(e) => handleFileChosen(e.target.files?.[0])}
@@ -180,6 +220,21 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
         >
           {uploadError}
         </p>
+      )}
+      {uploading && (
+        <div
+          className="mb-3 h-2 overflow-hidden rounded-full bg-paper"
+          role="progressbar"
+          aria-label="Upload progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={uploadProgress}
+        >
+          <div
+            className="h-full bg-accent transition-[width]"
+            style={{ width: `${uploadProgress}%` }}
+          />
+        </div>
       )}
 
       {rowError && (
@@ -224,6 +279,25 @@ export function UploadsPanel({ sessionId }: { sessionId: string }) {
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1">
+                  <label
+                    className={`rounded-md p-2.5 text-ink-faint hover:bg-paper hover:text-ink ${
+                      busy || uploading ? "pointer-events-none opacity-50" : "cursor-pointer"
+                    }`}
+                    aria-label={`Replace ${doc.filename}`}
+                    title="Replace document"
+                  >
+                    <RefreshCw size={15} aria-hidden="true" />
+                    <input
+                      type="file"
+                      accept={uploadConfig?.extensions.join(",")}
+                      className="hidden"
+                      disabled={busy || uploading || !uploadConfig}
+                      onChange={(e) => {
+                        void handleFileChosen(e.target.files?.[0], doc.id);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => handleDownload(doc)}

@@ -78,6 +78,7 @@ class ArtifactType(str, Enum):
     FRD = "frd"
     UAT_SCENARIOS = "uat_scenarios"
     TRAINING_MATERIALS = "training_materials"
+    UPLOADED_DOCUMENTS = "uploaded_documents"
 
 
 def _utcnow() -> datetime:

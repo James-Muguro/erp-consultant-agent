@@ -634,3 +634,45 @@ class TestSourceTypes:
             attention_service.SOURCE_TYPE_DEVELOPER_COMPLETION_TEST_CASE,
             attention_service.SOURCE_TYPE_ERP_USER_REQUEST,
         }
+
+
+class TestInboxReadState:
+    def test_detail_marks_item_read_and_recipient_can_mark_it_unread(
+        self, client, auth_headers, db,
+    ):
+        user_id = _user_id(client, auth_headers)
+        item_id = _make_item(
+            db,
+            recipient_user_id=user_id,
+            source_type=attention_service.SOURCE_TYPE_ERP_USER_REQUEST,
+        )
+
+        detail = client.get(f"/api/inbox/{item_id}", headers=auth_headers)
+        assert detail.status_code == 200
+        assert detail.json()["read_at"]
+        assert client.get("/api/inbox/count", headers=auth_headers).json()["unread"] == 0
+
+        unread = client.post(
+            f"/api/inbox/{item_id}/unread", headers=auth_headers,
+        )
+        assert unread.status_code == 200
+        assert unread.json() == {"read": False}
+        assert client.get("/api/inbox/count", headers=auth_headers).json()["unread"] == 1
+
+    def test_detail_and_read_state_are_recipient_scoped(
+        self, client, auth_headers, cleanup_registry, db,
+    ):
+        other_headers = _signup_with_role(
+            client, cleanup_registry, "functional_consultant",
+        )
+        other_id = _user_id(client, other_headers)
+        item_id = _make_item(
+            db,
+            recipient_user_id=other_id,
+            source_type=attention_service.SOURCE_TYPE_ERP_USER_REQUEST,
+        )
+
+        assert client.get(f"/api/inbox/{item_id}", headers=auth_headers).status_code == 404
+        assert client.post(
+            f"/api/inbox/{item_id}/read", headers=auth_headers,
+        ).status_code == 404

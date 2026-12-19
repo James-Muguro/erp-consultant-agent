@@ -13,6 +13,7 @@ const ARTIFACTS: Array<{
   { key: "frd", label: "FRD", canSignatory: true },
   { key: "uat_scenarios", label: "UAT scenarios", canParticipant: true },
   { key: "training_materials", label: "Training materials" },
+  { key: "uploaded_documents", label: "Project uploads" },
 ];
 
 export function TeamAccessTab({ sessionId }: { sessionId: string }) {

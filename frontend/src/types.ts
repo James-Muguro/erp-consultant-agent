@@ -243,6 +243,12 @@ export interface UploadedDocument {
   size_bytes: number;
   extracted_text_chars: number;
   uploaded_at: string;
+  uploaded_by_user_id?: string | null;
+}
+
+export interface UploadConfig {
+  max_upload_size_mb: number;
+  extensions: string[];
 }
 
 export type ReviewAction = "approved" | "rejected" | "corrected";
@@ -341,6 +347,7 @@ export interface InboxItem {
   created_at: string | null;
   resolved_at: string | null;
   resolved_by_user_id?: string | null;
+  read_at?: string | null;
   title: string | null;
   subtitle: string | null;
   context_url: string | null;
@@ -352,6 +359,7 @@ export interface InboxResponse {
 
 export interface InboxCountResponse {
   pending: number;
+  unread?: number;
 }
 
 export interface ErpUserRequestItem {

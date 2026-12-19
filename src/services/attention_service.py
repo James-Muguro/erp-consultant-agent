@@ -233,6 +233,35 @@ def count_pending(db: Session, recipient_user_id: str) -> int:
     )
 
 
+def count_unread(db: Session, recipient_user_id: str) -> int:
+    return (
+        db.query(AttentionItem)
+        .filter(
+            AttentionItem.recipient_user_id == recipient_user_id,
+            AttentionItem.status == STATUS_PENDING,
+            AttentionItem.read_at.is_(None),
+        )
+        .count()
+    )
+
+
+def set_read_state(
+    db: Session, item_id: str, recipient_user_id: str, read: bool,
+) -> bool:
+    item = (
+        db.query(AttentionItem)
+        .filter(
+            AttentionItem.id == item_id,
+            AttentionItem.recipient_user_id == recipient_user_id,
+        )
+        .first()
+    )
+    if item is None:
+        return False
+    item.read_at = _utcnow() if read else None
+    return True
+
+
 def get_item(
     db: Session, item_id: str,
 ) -> Optional[AttentionItem]:

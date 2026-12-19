@@ -7,6 +7,8 @@ describe("ROUTES", () => {
     const expected = [
       "/",
       "/settings",
+      "/inbox",
+      "/inbox/:itemId",
       "/chat",
       "/chat/:sessionId",
       "/p/:sessionId/chat",
@@ -35,6 +37,15 @@ describe("ROUTES", () => {
       expect(r?.requiredCapability).toBe("chat:submit");
       expect(r?.hasWorkspace).toBe(false);
     }
+  });
+
+  it("gates inbox list and detail routes on inbox:read", () => {
+    for (const path of ["/inbox", "/inbox/:itemId"]) {
+      const route = ROUTES.find((entry) => entry.path === path);
+      expect(route?.requiredCapability).toBe("inbox:read");
+      expect(route?.hasWorkspace).toBe(false);
+    }
+    expect(matchRouteConfig("/inbox/item-1")?.path).toBe("/inbox/:itemId");
   });
 
   it("leaves / and /settings ungated", () => {

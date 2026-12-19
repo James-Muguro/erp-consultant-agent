@@ -67,6 +67,7 @@ def _expand(db: Session, item: AttentionItem) -> Dict[str, Any]:
         "created_at": item.created_at.isoformat() if item.created_at else None,
         "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
         "resolved_by_user_id": item.resolved_by_user_id,
+        "read_at": item.read_at.isoformat() if item.read_at else None,
         "title": display.get("title"),
         "subtitle": display.get("subtitle"),
         "context_url": display.get("context_url"),
@@ -96,7 +97,50 @@ def inbox_count(
     current_user: User = Depends(require_permission(Permission.INBOX_READ)),
     db: Session = Depends(get_db),
 ) -> Dict[str, int]:
-    return {"pending": attention_service.count_pending(db, current_user.id)}
+    return {
+        "pending": attention_service.count_pending(db, current_user.id),
+        "unread": attention_service.count_unread(db, current_user.id),
+    }
+
+
+@router.get("/{item_id}")
+def get_inbox_item(
+    item_id: str,
+    current_user: User = Depends(require_permission(Permission.INBOX_READ)),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    item = attention_service.get_item(db, item_id)
+    if item is None or item.recipient_user_id != current_user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")
+    if item.read_at is None:
+        attention_service.set_read_state(db, item_id, current_user.id, True)
+        db.commit()
+        db.refresh(item)
+    return _expand(db, item)
+
+
+@router.post("/{item_id}/read")
+def mark_inbox_item_read(
+    item_id: str,
+    current_user: User = Depends(require_permission(Permission.INBOX_READ)),
+    db: Session = Depends(get_db),
+) -> Dict[str, bool]:
+    if not attention_service.set_read_state(db, item_id, current_user.id, True):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")
+    db.commit()
+    return {"read": True}
+
+
+@router.post("/{item_id}/unread")
+def mark_inbox_item_unread(
+    item_id: str,
+    current_user: User = Depends(require_permission(Permission.INBOX_READ)),
+    db: Session = Depends(get_db),
+) -> Dict[str, bool]:
+    if not attention_service.set_read_state(db, item_id, current_user.id, False):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")
+    db.commit()
+    return {"read": False}
 
 
 @router.post("/{item_id}/resolve")

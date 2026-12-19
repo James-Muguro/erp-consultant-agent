@@ -264,8 +264,9 @@ npm run lint
 4. Run the requirements phase, then execute later phases as upstream prerequisites become available.
 5. Review structured requirements, process steps, solution decisions, test cases, and training steps.
 6. Download or review generated `.docx` documents.
-7. Upload supporting documents and request consistency checks or project reports.
-8. Assign ERP-user artifact grants and respond to issues or review requests in the project or inbox.
+7. Upload supporting PDF, DOCX, TXT, or Markdown documents; replace or remove them from the project workspace.
+8. Assign ERP-user grants for generated artifacts or project uploads in Team Access. Recipients see only active grants and retrieve documents through short-lived download links.
+9. Triage routed work in the consultant inbox: open details, follow the source workflow, mark items read or unread, and resolve completed hand-offs.
 
 For the opportunity workflow, a business-development user creates an opportunity, records requirements, extracts or revises a terms-of-reference draft, generates a response, finalizes it, and can mark the opportunity won.
 

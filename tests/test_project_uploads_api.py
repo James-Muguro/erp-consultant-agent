@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import uuid
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
@@ -65,6 +66,8 @@ from moto import mock_aws
 from tests._auth_helpers import signup_and_authenticate
 
 from src.config.settings import settings
+from src.db.base import SessionLocal
+from src.db.models import Organization, OrganizationMembership, ProjectDocument
 from src.memory import agent_memory
 from src.orchestrator_api import app
 from src.storage import object_storage
@@ -194,6 +197,23 @@ class TestUpload:
         )
         assert r.status_code == 415
 
+    def test_mismatched_mime_and_signature_are_rejected(
+        self, client, auth_headers, s3_configured,
+    ):
+        session_id = _start_project(client, auth_headers)
+        mismatch = client.post(
+            f'/api/projects/{session_id}/uploads',
+            files={'file': ('notes.txt', b'%PDF-1.7', 'application/pdf')},
+            headers=auth_headers,
+        )
+        bad_signature = client.post(
+            f'/api/projects/{session_id}/uploads',
+            files={'file': ('report.pdf', b'not a PDF', 'application/pdf')},
+            headers=auth_headers,
+        )
+        assert mismatch.status_code == 415
+        assert bad_signature.status_code == 415
+
     def test_oversized_file_rejected(self, client, auth_headers, s3_configured, monkeypatch):
         monkeypatch.setattr(settings, "max_upload_size_mb", 1)
         session_id = _start_project(client, auth_headers)
@@ -265,6 +285,51 @@ class TestUpload:
 # List / download / delete
 # ===========================================================================
 class TestListDownloadDelete:
+    def test_upload_config_exposes_precheck_limits(self, client, auth_headers):
+        session_id = _start_project(client, auth_headers)
+        response = client.get(
+            f"/api/projects/{session_id}/uploads/config",
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        assert response.json()["max_upload_size_mb"] == settings.max_upload_size_mb
+        assert response.json()["extensions"] == [".docx", ".md", ".pdf", ".txt"]
+
+    def test_replace_upload_updates_record_and_removes_previous_object(
+        self, client, auth_headers, s3_configured,
+    ):
+        session_id = _start_project(client, auth_headers)
+        uploaded = client.post(
+            f"/api/projects/{session_id}/uploads",
+            files={"file": ("notes.txt", b"before", "text/plain")},
+            headers=auth_headers,
+        )
+        document_id = uploaded.json()["id"]
+
+        db = SessionLocal()
+        try:
+            previous_key = db.get(ProjectDocument, document_id).storage_key
+        finally:
+            db.close()
+
+        replaced = client.put(
+            f"/api/projects/{session_id}/uploads/{document_id}",
+            files={"file": ("updated.txt", b"after replacement", "text/plain")},
+            headers=auth_headers,
+        )
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["filename"] == "updated.txt"
+
+        db = SessionLocal()
+        try:
+            current_key = db.get(ProjectDocument, document_id).storage_key
+        finally:
+            db.close()
+        assert current_key != previous_key
+        assert object_storage.download_bytes(current_key) == b"after replacement"
+        with pytest.raises(object_storage.ObjectStorageError):
+            object_storage.download_bytes(previous_key)
+
     def test_list_shows_uploaded_document(self, client, auth_headers, s3_configured):
         session_id = _start_project(client, auth_headers)
         client.post(
@@ -302,7 +367,7 @@ class TestListDownloadDelete:
         )
         assert r.status_code == 404
 
-    def test_download_returns_original_bytes(self, client, auth_headers, s3_configured):
+    def test_download_returns_a_fresh_presigned_url(self, client, auth_headers, s3_configured):
         session_id = _start_project(client, auth_headers)
         upload_resp = client.post(
             f'/api/projects/{session_id}/uploads',
@@ -316,7 +381,11 @@ class TestListDownloadDelete:
             headers=auth_headers,
         )
         assert r.status_code == 200
-        assert r.content == b'exact original content'
+        payload = r.json()
+        assert payload["expires_in"] == 300
+        assert payload["url"]
+        query = parse_qs(urlparse(payload["url"]).query)
+        assert query["X-Amz-Expires"] == ["300"]
 
     def test_download_another_users_document_is_rejected(self, client, auth_headers, s3_configured):
         other_email = f"other-{uuid.uuid4().hex[:12]}@example.com"
@@ -338,6 +407,87 @@ class TestListDownloadDelete:
             headers=other_headers,
         )
         assert r.status_code == 404
+
+    def test_erp_user_needs_project_upload_grant(
+        self, client, auth_headers, s3_configured, cleanup_registry,
+    ):
+        owner_id = client.get("/api/auth/me", headers=auth_headers).json()["id"]
+        erp_email = f"upload-recipient-{uuid.uuid4().hex[:12]}@example.com"
+        cleanup_registry.emails.append(erp_email)
+        erp_token = signup_and_authenticate(
+            client, email=erp_email, account_type="erp_user",
+        )
+        erp_headers = {"Authorization": f"Bearer {erp_token}"}
+        erp_id = client.get("/api/auth/me", headers=erp_headers).json()["id"]
+
+        org_id = uuid.uuid4().hex
+        cleanup_registry.org_ids.append(org_id)
+        db = SessionLocal()
+        try:
+            db.add(Organization(
+                id=org_id, name="Upload grant test", created_by=owner_id,
+            ))
+            db.add_all([
+                OrganizationMembership(
+                    id=uuid.uuid4().hex,
+                    organization_id=org_id,
+                    user_id=owner_id,
+                    role="owner",
+                ),
+                OrganizationMembership(
+                    id=uuid.uuid4().hex,
+                    organization_id=org_id,
+                    user_id=erp_id,
+                    role="member",
+                ),
+            ])
+            db.commit()
+        finally:
+            db.close()
+
+        started = client.post(
+            "/api/projects/start",
+            json={
+                "project_name": "Shared upload grant",
+                "module": "FI",
+                "organization_id": org_id,
+            },
+            headers=auth_headers,
+        )
+        assert started.status_code == 200, started.text
+        session_id = started.json()["session_id"]
+
+        uploaded = client.post(
+            f"/api/projects/{session_id}/uploads",
+            files={"file": ("notes.txt", b"shared project notes", "text/plain")},
+            headers=auth_headers,
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        document_id = uploaded.json()["id"]
+
+        denied = client.get(
+            f"/api/projects/{session_id}/uploads", headers=erp_headers,
+        )
+        assert denied.status_code == 404
+
+        granted = client.post(
+            f"/api/projects/{session_id}/grants",
+            json={"user_id": erp_id, "artifact_type": "uploaded_documents"},
+            headers=auth_headers,
+        )
+        assert granted.status_code == 200, granted.text
+
+        listed = client.get(
+            f"/api/projects/{session_id}/uploads", headers=erp_headers,
+        )
+        assert listed.status_code == 200
+        assert [doc["id"] for doc in listed.json()["documents"]] == [document_id]
+        download = client.get(
+            f"/api/projects/{session_id}/uploads/{document_id}/download",
+            headers=erp_headers,
+        )
+        assert download.status_code == 200
+        assert download.json()["expires_in"] == 300
 
     def test_delete_removes_from_list(self, client, auth_headers, s3_configured):
         session_id = _start_project(client, auth_headers)
@@ -435,12 +585,11 @@ class TestAttachmentHeaders:
         return client.get(
             f'/api/projects/{session_id}/uploads/{doc_id}/download',
             headers=auth_headers,
-        )
+        ).json()["url"]
 
     def test_ascii_filename_produces_simple_header(self, client, auth_headers, s3_configured):
-        r = self._upload_and_download(client, auth_headers, "plain_notes.txt")
-        assert r.status_code == 200
-        disposition = r.headers.get("Content-Disposition", "")
+        url = self._upload_and_download(client, auth_headers, "plain_notes.txt")
+        disposition = parse_qs(urlparse(url).query)["response-content-disposition"][0]
         assert 'attachment' in disposition
         assert 'filename="plain_notes.txt"' in disposition
 
@@ -448,9 +597,8 @@ class TestAttachmentHeaders:
         """A filename with non-ASCII characters must round-trip. The
         header carries both an ASCII fallback and the RFC 5987
         filename* form so every client can pick the one it supports."""
-        r = self._upload_and_download(client, auth_headers, "café_notes.txt")
-        assert r.status_code == 200
-        disposition = r.headers.get("Content-Disposition", "")
+        url = self._upload_and_download(client, auth_headers, "café_notes.txt")
+        disposition = parse_qs(urlparse(url).query)["response-content-disposition"][0]
         # RFC 5987 form is present.
         assert "filename*=UTF-8''" in disposition
         # And the encoded form contains the é as %C3%A9.
@@ -461,9 +609,8 @@ class TestAttachmentHeaders:
         original header (unterminated quoted string). The sanitized
         ASCII fallback replaces the quote with '_', and the encoded
         form preserves the original."""
-        r = self._upload_and_download(client, auth_headers, 'weird"name.txt')
-        assert r.status_code == 200
-        disposition = r.headers.get("Content-Disposition", "")
+        url = self._upload_and_download(client, auth_headers, 'weird"name.txt')
+        disposition = parse_qs(urlparse(url).query)["response-content-disposition"][0]
         # Two separate quoted strings would confuse parsers; the ASCII
         # fallback must not contain a bare '"' inside its quotes.
         # Extract the ASCII filename= value and confirm no embedded quote.

@@ -9,7 +9,8 @@ embeddings" scope decided for the memory layer - a full semantic ingestion
 pipeline isn't in scope here.
 """
 from io import BytesIO
-from typing import Optional
+import re
+import zipfile
 
 from pypdf import PdfReader
 from docx import Document as DocxDocument
@@ -19,6 +20,14 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+SUPPORTED_CONTENT_TYPES = {
+    ".pdf": {"application/pdf"},
+    ".docx": {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    },
+    ".txt": {"text/plain"},
+    ".md": {"text/markdown", "text/plain"},
+}
 
 # Caps how much extracted text lands in one project_memories row. Not a
 # real chunking strategy (a very long document is simply truncated, not
@@ -32,15 +41,70 @@ class UnsupportedFileType(Exception):
     pass
 
 
+def sanitize_upload_filename(filename: str | None) -> str:
+    """Keep only a safe, single filename component while preserving Unicode."""
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip().strip(".")
+    if not name or name in {".", ".."}:
+        raise UnsupportedFileType("A valid filename is required.")
+    if len(name) > 255:
+        stem, dot, extension = name.rpartition(".")
+        suffix = f".{extension}" if dot else ""
+        name = f"{(stem if dot else name)[:255 - len(suffix)]}{suffix}"
+    return name
+
+
+def validate_upload(filename: str | None, content_type: str | None, content: bytes) -> tuple[str, str]:
+    """Validate filename extension, declared MIME type, and file signature."""
+    safe_filename = sanitize_upload_filename(filename)
+    extension = "." + safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else ""
+    allowed_types = SUPPORTED_CONTENT_TYPES.get(extension)
+    if not allowed_types:
+        raise UnsupportedFileType(
+            f"Unsupported file type '{extension or safe_filename}'. "
+            f"Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+        )
+
+    declared_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if declared_type not in allowed_types:
+        raise UnsupportedFileType(
+            f"File type does not match the {extension} extension."
+        )
+
+    if extension == ".pdf":
+        valid_signature = content.startswith(b"%PDF-")
+    elif extension == ".docx":
+        try:
+            with zipfile.ZipFile(BytesIO(content)) as archive:
+                valid_signature = (
+                    content.startswith(b"PK\x03\x04")
+                    and "word/document.xml" in archive.namelist()
+                )
+        except (OSError, zipfile.BadZipFile):
+            valid_signature = False
+    else:
+        try:
+            content.decode("utf-8-sig")
+            valid_signature = b"\x00" not in content
+        except UnicodeDecodeError:
+            valid_signature = False
+    if not valid_signature:
+        raise UnsupportedFileType(
+            f"File contents do not match the declared {extension} file type."
+        )
+    return safe_filename, declared_type
+
+
 def extract_text(filename: str, content: bytes) -> str:
     """Returns extracted text (possibly empty, e.g. for a scanned/image-only
     PDF with no text layer - that's a valid, expected outcome, not an
     error). Raises UnsupportedFileType for anything outside
     SUPPORTED_EXTENSIONS - callers turn that into a 415."""
-    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    safe_filename = sanitize_upload_filename(filename)
+    ext = "." + safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else ""
     if ext not in SUPPORTED_EXTENSIONS:
         raise UnsupportedFileType(
-            f"Unsupported file type '{ext or filename}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+            f"Unsupported file type '{ext or safe_filename}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         )
 
     try:

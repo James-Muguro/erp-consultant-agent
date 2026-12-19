@@ -6,6 +6,7 @@ import { FrdView } from "./FrdView";
 import { UatView } from "./UatView";
 import { TrainingView } from "./TrainingView";
 import { SupportView } from "./SupportView";
+import { ProjectDocumentsView } from "./ProjectDocumentsView";
 
 interface ArtifactDef {
   key: string;
@@ -41,6 +42,12 @@ const ARTIFACTS: ArtifactDef[] = [
     label: "Training materials",
     path: "training-materials",
     view: <TrainingView />,
+  },
+  {
+    key: "uploaded_documents",
+    label: "Project documents",
+    path: "project-documents",
+    view: <ProjectDocumentsView />,
   },
   {
     key: "support",

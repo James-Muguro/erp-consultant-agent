@@ -842,6 +842,7 @@ class AttentionItem(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    read_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         # Default inbox query: "my pending items".

@@ -123,6 +123,8 @@ PROJECT_SCOPED_ROUTES: Tuple[Tuple[str, str, Permission, bool], ...] = (
     ("GET", "/api/projects/{session_id}/uploads", Permission.UPLOADS_READ, True),
     ("GET", "/api/projects/{session_id}/uploads/{document_id}/download", Permission.UPLOADS_READ, True),
     ("DELETE", "/api/projects/{session_id}/uploads/{document_id}", Permission.UPLOADS_WRITE, True),
+    ("GET", "/api/projects/{session_id}/uploads/config", Permission.UPLOADS_WRITE, True),
+    ("PUT", "/api/projects/{session_id}/uploads/{document_id}", Permission.UPLOADS_WRITE, True),
 
     # -- Process steps ----------------------------------------------------
     ("GET", "/api/projects/{session_id}/process-steps", Permission.PROCESS_STEPS_READ, True),
@@ -317,7 +319,15 @@ def test_project_scoped_route_has_permission_and_tenant_guard(
     )
 
     actual_permission = _find_required_permission(route)
-    assert actual_permission == expected_permission, (
+    grant_gated_upload_read = (
+        method == "GET"
+        and path in {
+            "/api/projects/{session_id}/uploads",
+            "/api/projects/{session_id}/uploads/{document_id}/download",
+        }
+        and _endpoint_references_name(route, "_require_project_upload_read")
+    )
+    assert actual_permission == expected_permission or grant_gated_upload_read, (
         f"{method} {path} must be guarded by "
         f"`require_permission({expected_permission.value!r})`, but the "
         f"route's dependency tree "
@@ -325,7 +335,10 @@ def test_project_scoped_route_has_permission_and_tenant_guard(
     )
 
     if requires_tenant:
-        assert _endpoint_references_name(route, "_get_owned_session"), (
+        has_standard_tenant_guard = _endpoint_references_name(
+            route, "_get_owned_session",
+        )
+        assert has_standard_tenant_guard or grant_gated_upload_read, (
             f"{method} {path} must call `_get_owned_session` in its "
             f"endpoint body to enforce the tenant boundary, but the "
             f"endpoint's code object does not reference that name"

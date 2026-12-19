@@ -51,15 +51,16 @@ describe("InboxItemRow", () => {
     expect(screen.getByText("Bid won")).toBeInTheDocument();
   });
 
-  it("wraps body in a link when context_url is present", () => {
+  it("links to item details and exposes its workflow separately", () => {
     renderItem(makeItem({ context_url: "/p/s1" }));
-    const link = screen.getByRole("link");
-    expect(link).toHaveAttribute("href", "/p/s1");
+    expect(screen.getByRole("link", { name: /Hello/ })).toHaveAttribute("href", "/inbox/i1");
+    expect(screen.getByRole("link", { name: "Workflow" })).toHaveAttribute("href", "/p/s1");
   });
 
-  it("does not render a link when context_url is null", () => {
+  it("still links to item details when there is no workflow URL", () => {
     renderItem(makeItem({ context_url: null }));
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByRole("link", { name: /Hello/ })).toHaveAttribute("href", "/inbox/i1");
+    expect(screen.queryByRole("link", { name: "Workflow" })).toBeNull();
   });
 
   it("renders the resolve button on pending items when a handler is provided", async () => {

@@ -51,6 +51,7 @@ from src.tools.document_extractor import (
     SUPPORTED_EXTENSIONS,
     UnsupportedFileType,
     extract_text,
+    validate_upload,
 )
 
 
@@ -141,6 +142,23 @@ class TestSupportedExtensions:
     def test_rich_document_extensions_are_supported(self):
         for ext in (".docx", ".pdf"):
             assert ext in SUPPORTED_EXTENSIONS
+
+
+class TestUploadValidation:
+    def test_requires_matching_mime_and_extension(self):
+        with pytest.raises(UnsupportedFileType):
+            validate_upload("notes.txt", "application/pdf", b"plain text")
+
+    def test_rejects_mismatched_file_signature(self):
+        with pytest.raises(UnsupportedFileType):
+            validate_upload("report.pdf", "application/pdf", b"not a PDF")
+
+    def test_accepts_utf8_markdown_and_sanitizes_filename(self):
+        filename, mime = validate_upload(
+            r"..\folder\notes.md", "text/markdown", b"# Valid\n",
+        )
+        assert filename == "notes.md"
+        assert mime == "text/markdown"
 
 
 # ===========================================================================

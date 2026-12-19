@@ -47,6 +47,7 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from src.orchestrator import orchestrator
 from src.config.settings import settings
@@ -82,6 +83,11 @@ from src.auth.rbac import (
     get_user_roles,
     list_organizations_for_user,
 )
+from src.auth.project_access import (
+    ArtifactType,
+    is_project_member,
+    user_has_artifact_access,
+)
 from src.auth.schemas import (
     LoginRequest, LoginResponse, MessageResponse,
     OrganizationSummary, PasswordChangeRequest,
@@ -97,6 +103,7 @@ from src.utils.model_selection import TaskCategory
 from src.storage import object_storage
 from src.tools.document_extractor import (
     extract_text as extract_document_text,
+    validate_upload as validate_document_upload,
     UnsupportedFileType,
     SUPPORTED_EXTENSIONS,
 )
@@ -2202,6 +2209,25 @@ def download_document(
 # ---------------------------------------------------------------------------
 # Uploaded project documents
 # ---------------------------------------------------------------------------
+def _require_project_upload_read(
+    session_id: str, current_user: User, db: Session,
+) -> None:
+    if not is_project_member(db, session_id, current_user.id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    role_can_read = (
+        Permission.UPLOADS_READ
+        in effective_permissions(get_user_roles(db, current_user.id))
+    )
+    grant_can_read = user_has_artifact_access(
+        db,
+        session_id,
+        current_user.id,
+        ArtifactType.UPLOADED_DOCUMENTS,
+    )
+    if not role_can_read and not grant_can_read:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+
 @app.post("/api/projects/{session_id}/uploads")
 @limiter.limit(UPLOAD_RATE_LIMIT)
 async def upload_project_document(
@@ -2210,7 +2236,7 @@ async def upload_project_document(
     file: UploadFile = File(...),
     current_user: User = Depends(require_permission(Permission.UPLOADS_WRITE)),
 ):
-    _get_owned_session(session_id, current_user)
+    project = _get_owned_session(session_id, current_user)
 
     if not settings.object_storage_configured:
         raise HTTPException(
@@ -2225,17 +2251,26 @@ async def upload_project_document(
     content = await _read_upload_bounded(file, max_bytes)
 
     try:
-        extracted = extract_document_text(file.filename, content)
+        filename, content_type = validate_document_upload(
+            file.filename, file.content_type, content,
+        )
+        extracted = extract_document_text(filename, content)
     except UnsupportedFileType as e:
         raise HTTPException(status_code=415, detail=str(e))
 
     doc_id = uuid_lib.uuid4().hex
-    storage_key = object_storage.make_storage_key(session_id, doc_id, file.filename)
+    storage_key = object_storage.make_artifact_storage_key(
+        project.organization_id or project.user_id or current_user.id,
+        session_id,
+        Path(filename).suffix,
+    )
 
     try:
-        object_storage.upload_bytes(
-            storage_key, content, file.content_type or "application/octet-stream",
+        await run_in_threadpool(
+            object_storage.upload_bytes, storage_key, content, content_type,
         )
+    except ObjectStorageNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except ObjectStorageError as e:
         raise HTTPException(status_code=502, detail=f"Upload to storage failed: {e}")
 
@@ -2245,9 +2280,9 @@ async def upload_project_document(
             id=doc_id,
             session_id=session_id,
             user_id=current_user.id,
-            filename=file.filename,
+            filename=filename,
             storage_key=storage_key,
-            content_type=file.content_type or "application/octet-stream",
+            content_type=content_type,
             size_bytes=len(content),
             extracted_text_chars=len(extracted),
         )
@@ -2255,7 +2290,7 @@ async def upload_project_document(
         db.commit()
     except Exception:
         try:
-            object_storage.delete_object(storage_key)
+            await run_in_threadpool(object_storage.delete_object, storage_key)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "Failed to roll back storage object after DB failure",
@@ -2271,13 +2306,13 @@ async def upload_project_document(
             key=f"upload_{doc_id}",
             content=extracted,
             category="uploaded_document",
-            tags=["uploaded", file.filename.rsplit(".", 1)[-1].lower()],
+            tags=["uploaded", Path(filename).suffix.lstrip(".").lower()],
             importance=1.0,
         )
 
     return {
         "id": doc_id,
-        "filename": file.filename,
+        "filename": filename,
         "size_bytes": len(content),
         "extracted_text_chars": len(extracted),
     }
@@ -2286,70 +2321,63 @@ async def upload_project_document(
 @app.get("/api/projects/{session_id}/uploads")
 def list_project_documents(
     session_id: str,
-    current_user: User = Depends(require_permission(Permission.UPLOADS_READ)),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    _get_owned_session(session_id, current_user)
-
-    db = SessionLocal()
-    try:
-        records = (
-            db.query(ProjectDocument)
-            .filter(ProjectDocument.session_id == session_id)
-            .order_by(ProjectDocument.uploaded_at.desc())
-            .all()
-        )
-        return {
-            "session_id": session_id,
-            "documents": [
-                {
-                    "id": r.id,
-                    "filename": r.filename,
-                    "content_type": r.content_type,
-                    "size_bytes": r.size_bytes,
-                    "extracted_text_chars": r.extracted_text_chars,
-                    "uploaded_at": r.uploaded_at.isoformat(),
-                }
-                for r in records
-            ],
-        }
-    finally:
-        db.close()
+    _require_project_upload_read(session_id, current_user, db)
+    records = (
+        db.query(ProjectDocument)
+        .filter(ProjectDocument.session_id == session_id)
+        .order_by(ProjectDocument.uploaded_at.desc())
+        .all()
+    )
+    return {
+        "session_id": session_id,
+        "documents": [
+            {
+                "id": r.id,
+                "filename": r.filename,
+                "content_type": r.content_type,
+                "size_bytes": r.size_bytes,
+                "extracted_text_chars": r.extracted_text_chars,
+                "uploaded_at": r.uploaded_at.isoformat(),
+                "uploaded_by_user_id": r.user_id,
+            }
+            for r in records
+        ],
+    }
 
 
 @app.get("/api/projects/{session_id}/uploads/{document_id}/download")
 def download_project_document(
     session_id: str,
     document_id: str,
-    current_user: User = Depends(require_permission(Permission.UPLOADS_READ)),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    _get_owned_session(session_id, current_user)
-
-    db = SessionLocal()
-    try:
-        record = (
-            db.query(ProjectDocument)
-            .filter(
-                ProjectDocument.session_id == session_id,
-                ProjectDocument.id == document_id,
-            )
-            .first()
+    _require_project_upload_read(session_id, current_user, db)
+    record = (
+        db.query(ProjectDocument)
+        .filter(
+            ProjectDocument.session_id == session_id,
+            ProjectDocument.id == document_id,
         )
-    finally:
-        db.close()
+        .first()
+    )
 
     if not record:
         raise HTTPException(status_code=404, detail="Document not found for this session")
 
     try:
-        content = object_storage.download_bytes(record.storage_key)
+        download_url = object_storage.presigned_get_url(
+            record.storage_key, record.filename, record.content_type, 300,
+        )
+    except ObjectStorageNotConfigured as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except ObjectStorageError as e:
-        raise HTTPException(status_code=502, detail=f"Download from storage failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Could not create download URL: {e}")
 
-    return Response(
-        content=content,
-        media_type=record.content_type,
-        headers=_attachment_headers(record.filename),
-    )
+    return {"url": download_url, "expires_in": 300}
 
 
 @app.delete("/api/projects/{session_id}/uploads/{document_id}")
@@ -2374,18 +2402,16 @@ def delete_project_document(
             raise HTTPException(status_code=404, detail="Document not found for this session")
 
         storage_key = record.storage_key
+        try:
+            object_storage.delete_object(storage_key)
+        except ObjectStorageNotConfigured as e:
+            raise HTTPException(status_code=503, detail=str(e))
+        except ObjectStorageError as e:
+            raise HTTPException(status_code=502, detail=f"Could not delete stored document: {e}")
         db.delete(record)
         db.commit()
     finally:
         db.close()
-
-    try:
-        object_storage.delete_object(storage_key)
-    except ObjectStorageError as e:
-        logger.warning(
-            "Failed to delete object from storage after DB row removed",
-            storage_key=storage_key, error=str(e),
-        )
 
     try:
         agent_memory.project_memory.delete_memory(session_id, f"upload_{document_id}")
@@ -2396,6 +2422,114 @@ def delete_project_document(
         )
 
     return {"id": document_id, "deleted": True}
+
+
+@app.get("/api/projects/{session_id}/uploads/config")
+def project_upload_config(
+    session_id: str,
+    current_user: User = Depends(require_permission(Permission.UPLOADS_WRITE)),
+):
+    _get_owned_session(session_id, current_user)
+    return {
+        "max_upload_size_mb": settings.max_upload_size_mb,
+        "extensions": sorted(SUPPORTED_EXTENSIONS),
+    }
+
+
+@app.put("/api/projects/{session_id}/uploads/{document_id}")
+@limiter.limit(UPLOAD_RATE_LIMIT)
+async def replace_project_document(
+    request: Request,
+    session_id: str,
+    document_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_permission(Permission.UPLOADS_WRITE)),
+):
+    project = _get_owned_session(session_id, current_user)
+    db = SessionLocal()
+    try:
+        record = (
+            db.query(ProjectDocument)
+            .filter(
+                ProjectDocument.session_id == session_id,
+                ProjectDocument.id == document_id,
+            )
+            .first()
+        )
+        if record is None:
+            raise HTTPException(status_code=404, detail="Document not found for this session")
+        previous_key = record.storage_key
+
+        max_bytes = settings.max_upload_size_mb * 1024 * 1024
+        content = await _read_upload_bounded(file, max_bytes)
+        try:
+            filename, content_type = validate_document_upload(
+                file.filename, file.content_type, content,
+            )
+            extracted = extract_document_text(filename, content)
+        except UnsupportedFileType as e:
+            raise HTTPException(status_code=415, detail=str(e))
+
+        if not settings.object_storage_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="File upload isn't available because object storage isn't configured.",
+            )
+        storage_key = object_storage.make_artifact_storage_key(
+            project.organization_id or project.user_id or current_user.id,
+            session_id,
+            Path(filename).suffix,
+        )
+        try:
+            await run_in_threadpool(
+                object_storage.upload_bytes, storage_key, content, content_type,
+            )
+        except ObjectStorageError as e:
+            raise HTTPException(status_code=502, detail=f"Upload to storage failed: {e}")
+
+        record.filename = filename
+        record.storage_key = storage_key
+        record.content_type = content_type
+        record.size_bytes = len(content)
+        record.extracted_text_chars = len(extracted)
+        record.user_id = current_user.id
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            try:
+                await run_in_threadpool(object_storage.delete_object, storage_key)
+            except ObjectStorageError:
+                logger.warning("Failed to clean up replaced upload after database failure")
+            raise
+
+        try:
+            await run_in_threadpool(object_storage.delete_object, previous_key)
+        except ObjectStorageError as e:
+            logger.error("Could not remove previous object after replacement", error=str(e))
+            raise HTTPException(status_code=502, detail="Replacement saved but old object cleanup failed.")
+
+        if extracted:
+            agent_memory.remember(
+                session_id,
+                key=f"upload_{document_id}",
+                content=extracted,
+                category="uploaded_document",
+                tags=["uploaded", Path(filename).suffix.lstrip(".").lower()],
+                importance=1.0,
+            )
+        else:
+            agent_memory.project_memory.delete_memory(
+                session_id, f"upload_{document_id}",
+            )
+        return {
+            "id": record.id,
+            "filename": record.filename,
+            "size_bytes": record.size_bytes,
+            "extracted_text_chars": record.extracted_text_chars,
+        }
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------

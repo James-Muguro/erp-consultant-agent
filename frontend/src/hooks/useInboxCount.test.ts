@@ -43,6 +43,12 @@ describe("useInboxCount", () => {
     expect(apiMock.getInboxCount).toHaveBeenCalledTimes(1);
   });
 
+  it("uses unread count when the API provides it", async () => {
+    apiMock.getInboxCount.mockResolvedValue({ pending: 5, unread: 2 });
+    const { result } = renderHook(() => useInboxCount());
+    await waitFor(() => expect(result.current.count).toBe(2));
+  });
+
   it("refetches on inbox-changed", async () => {
     apiMock.getInboxCount.mockResolvedValue({ pending: 1 });
     const { result } = renderHook(() => useInboxCount());

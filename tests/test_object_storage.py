@@ -51,6 +51,7 @@ Fixtures:
 from __future__ import annotations
 
 import uuid
+from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
@@ -302,3 +303,39 @@ class TestMakeStorageKey:
         key1 = object_storage.make_storage_key("prj_1", "doc1", "notes.txt")
         key2 = object_storage.make_storage_key("prj_1", "doc1", "notes.txt")
         assert key1 == key2
+
+
+class TestArtifactStorageKey:
+    def test_is_organization_scoped_and_contains_a_random_uuid(self):
+        key = object_storage.make_artifact_storage_key("org-7", "project-3", ".pdf")
+        prefix, organization_id, artifact_id, name = key.split("/")
+        assert (prefix, organization_id, artifact_id) == ("org", "org-7", "project-3")
+        assert name.endswith(".pdf")
+        uuid.UUID(name[:-4])
+
+    def test_rejects_an_invalid_extension(self):
+        with pytest.raises(ValueError):
+            object_storage.make_artifact_storage_key("org-7", "project-3", "pdf")
+
+
+class TestPresignedDownloads:
+    def test_url_is_short_lived_and_has_sanitized_download_name(self, s3_configured):
+        key = object_storage.make_artifact_storage_key("org-7", "project-3", ".txt")
+        url = object_storage.presigned_get_url(key, 'notes";evil.txt', "text/plain")
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        assert query["X-Amz-Expires"] == ["300"]
+        disposition = query["response-content-disposition"][0]
+        assert 'filename="notes__evil.txt"' in disposition
+        assert "org/org-7/project-3/" in parsed.path
+
+    def test_b2_client_uses_v4_path_style_and_required_checksums(self, monkeypatch):
+        monkeypatch.setattr(settings, "s3_bucket_name", "test-bucket")
+        monkeypatch.setattr(settings, "s3_access_key_id", "fake-key")
+        monkeypatch.setattr(settings, "s3_secret_access_key", "fake-secret")
+        monkeypatch.setattr(settings, "s3_endpoint_url", "https://s3.example.test")
+        client = object_storage._get_client()
+        assert client.meta.config.signature_version == "s3v4"
+        assert client.meta.config.s3["addressing_style"] == "path"
+        assert client.meta.config.request_checksum_calculation == "when_required"
+        assert client.meta.config.response_checksum_validation == "when_required"

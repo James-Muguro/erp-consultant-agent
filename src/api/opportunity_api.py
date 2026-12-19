@@ -8,6 +8,7 @@ from __future__ import annotations
 
 
 import uuid
+import logging
 from typing import Any, Dict, Optional
 
 
@@ -16,6 +17,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 
 from src.auth.dependencies import get_current_user, get_db
@@ -32,6 +34,7 @@ from src.tools.document_generator import doc_generator
 
 
 router = APIRouter(prefix="/api/opportunities", tags=["opportunities"])
+logger = logging.getLogger(__name__)
 
 
 
@@ -397,8 +400,11 @@ async def upload_tor(
         opp.organization_id, opp.id, doc_id, filename,
     )
     try:
-        object_storage.upload_bytes(
-            storage_key, content, file.content_type or "application/octet-stream",
+        await run_in_threadpool(
+            object_storage.upload_bytes,
+            storage_key,
+            content,
+            file.content_type or "application/octet-stream",
         )
     except ObjectStorageNotConfigured:
         raise HTTPException(
@@ -431,9 +437,12 @@ async def upload_tor(
     except Exception:
         # Best-effort storage cleanup, then re-raise.
         try:
-            object_storage.delete_object(storage_key)
-        except Exception:  # noqa: BLE001
-            pass
+            await run_in_threadpool(object_storage.delete_object, storage_key)
+        except Exception as cleanup_error:  # noqa: BLE001
+            logger.warning(
+                "Could not clean up TOR object after database failure",
+                extra={"storage_key": storage_key, "error": str(cleanup_error)},
+            )
         raise
 
 

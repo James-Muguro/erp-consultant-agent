@@ -19,7 +19,10 @@ vi.mock("../api/client", () => ({
     getInbox: vi.fn(),
     getInboxHistory: vi.fn(),
     getInboxCount: vi.fn(),
+    getInboxItem: vi.fn(),
     resolveInboxItem: vi.fn(),
+    markInboxItemRead: vi.fn(),
+    markInboxItemUnread: vi.fn(),
   },
 }));
 
@@ -33,7 +36,10 @@ const apiMock = api as unknown as {
   getInbox: ReturnType<typeof vi.fn>;
   getInboxHistory: ReturnType<typeof vi.fn>;
   getInboxCount: ReturnType<typeof vi.fn>;
+  getInboxItem: ReturnType<typeof vi.fn>;
   resolveInboxItem: ReturnType<typeof vi.fn>;
+  markInboxItemRead: ReturnType<typeof vi.fn>;
+  markInboxItemUnread: ReturnType<typeof vi.fn>;
 };
 
 function makeItem(overrides: Partial<InboxItem> = {}): InboxItem {
@@ -58,7 +64,10 @@ beforeEach(() => {
   apiMock.getInbox.mockReset();
   apiMock.getInboxHistory.mockReset();
   apiMock.getInboxCount.mockReset();
+  apiMock.getInboxItem.mockReset();
   apiMock.resolveInboxItem.mockReset();
+  apiMock.markInboxItemRead.mockReset();
+  apiMock.markInboxItemUnread.mockReset();
   apiMock.getInboxCount.mockResolvedValue({ pending: 0 });
 });
 
@@ -117,5 +126,19 @@ describe("InboxPage", () => {
       expect(apiMock.resolveInboxItem).toHaveBeenCalledWith("i1");
     });
     expect(await screen.findByText("Nothing pending.")).toBeInTheDocument();
+  });
+
+  it("marks an unread item read from the list", async () => {
+    apiMock.getInbox.mockResolvedValue({ items: [makeItem()] });
+    apiMock.markInboxItemRead.mockResolvedValue({ read: true });
+
+    renderPage();
+    await screen.findByText("T");
+    await userEvent.click(screen.getByRole("button", { name: "Read" }));
+
+    await waitFor(() => {
+      expect(apiMock.markInboxItemRead).toHaveBeenCalledWith("i1");
+    });
+    expect(screen.getByRole("button", { name: "Unread" })).toBeInTheDocument();
   });
 });

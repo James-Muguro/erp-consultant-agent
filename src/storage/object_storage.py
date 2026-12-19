@@ -16,8 +16,11 @@ longer existed. Moving them here uses the same mechanism as project
 documents with no new infrastructure.
 """
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
-from typing import Optional
+import os
+import uuid
+from urllib.parse import quote
 
 from src.config.settings import settings
 from src.utils.logger import get_logger
@@ -51,6 +54,16 @@ def _get_client():
         aws_access_key_id=settings.s3_access_key_id,
         aws_secret_access_key=settings.s3_secret_access_key,
         region_name=settings.s3_region,
+        config=Config(
+            signature_version="s3v4",
+            s3={
+                "addressing_style": (
+                    "path" if settings.s3_endpoint_url else "auto"
+                ),
+            },
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
     )
 
 
@@ -197,6 +210,57 @@ def delete_object(key: str) -> None:
     except ClientError as e:
         logger.error("Object storage delete failed", key=key, error=str(e))
         raise ObjectStorageError(f"Delete failed: {e}") from e
+
+
+def make_artifact_storage_key(
+    organization_id: str, artifact_id: str, extension: str,
+) -> str:
+    """Create an opaque, tenant-scoped key for an uploaded artifact."""
+    safe_org = _truncate_utf8(
+        _sanitize_key_component(organization_id), _ORGANIZATION_ID_MAX_BYTES,
+    )
+    safe_artifact = _truncate_utf8(
+        _sanitize_key_component(artifact_id), _DOCUMENT_ID_MAX_BYTES,
+    )
+    safe_extension = extension.lower()
+    if not safe_extension.startswith(".") or len(safe_extension) > 16:
+        raise ValueError("A valid file extension is required")
+    return f"org/{safe_org}/{safe_artifact}/{uuid.uuid4()}{safe_extension}"
+
+
+def presigned_get_url(
+    key: str, filename: str, content_type: str, expires_in: int = 300,
+) -> str:
+    """Create a short-lived URL for a private object without persisting it."""
+    client = _get_client()
+    safe_name = os.path.basename((filename or "document").replace("\\", "/"))
+    safe_name = "".join(
+        char for char in safe_name
+        if ord(char) >= 32 and ord(char) != 127
+    ).strip() or "document"
+    ascii_name = "".join(
+        char if 32 <= ord(char) < 127 and char not in {'"', "\\", ";"} else "_"
+        for char in safe_name
+    ).strip() or "document"
+    encoded_name = quote(safe_name, safe="")
+    disposition = (
+        f'attachment; filename="{ascii_name}"; '
+        f"filename*=UTF-8''{encoded_name}"
+    )
+    try:
+        return client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": settings.s3_bucket_name,
+                "Key": key,
+                "ResponseContentType": content_type,
+                "ResponseContentDisposition": disposition,
+            },
+            ExpiresIn=expires_in,
+        )
+    except ClientError as e:
+        logger.error("Object storage URL generation failed", key=key, error=str(e))
+        raise ObjectStorageError(f"Could not create download URL: {e}") from e
 
 _OPPORTUNITY_ID_MAX_BYTES = 200
 _ORGANIZATION_ID_MAX_BYTES = 200

@@ -13,6 +13,7 @@ import type {
   ProjectHealth,
   CoverageGaps,
   UploadedDocument,
+  UploadConfig,
   ReviewAction,
   User,
   SignupPayload,
@@ -25,6 +26,7 @@ import type {
   TrainingMaterialsResponse,
   EligibleErpUser,
   InboxResponse,
+  InboxItem,
   InboxCountResponse,
   ErpUserRequestItem,
   Opportunity,
@@ -471,6 +473,69 @@ async function fetchAndDownload(
   triggerBlobDownload(await res.blob(), filename);
 }
 
+function uploadFile(
+  path: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<{
+  id: string;
+  filename: string;
+  size_bytes: number;
+  extracted_text_chars: number;
+}> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const form = new FormData();
+    form.append("file", file);
+    xhr.open("POST", path);
+    xhr.withCredentials = true;
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      let body: unknown;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined;
+      } catch {
+        body = xhr.responseText;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const headers = new Headers();
+        const requestId = xhr.getResponseHeader("X-Request-ID");
+        const retryAfter = xhr.getResponseHeader("Retry-After");
+        if (requestId) headers.set("X-Request-ID", requestId);
+        if (retryAfter) headers.set("Retry-After", retryAfter);
+        if (xhr.status === 401) fireAuthExpired();
+        reject(normalizeErrorResponse(xhr.status, headers, body));
+        return;
+      }
+      onProgress?.(100);
+      resolve(body as {
+        id: string;
+        filename: string;
+        size_bytes: number;
+        extracted_text_chars: number;
+      });
+    };
+    xhr.onerror = () => reject(new ApiError({
+      status: 0,
+      kind: "network",
+      message: "Couldn't reach the server. Check your connection and try again.",
+    }));
+    xhr.onabort = () => reject(new ApiError({
+      status: 0,
+      kind: "aborted",
+      message: "Upload cancelled.",
+    }));
+    xhr.send(form);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // API surface
 // ---------------------------------------------------------------------------
@@ -905,6 +970,20 @@ export const api = {
     request<InboxResponse>("/api/inbox/history"),
   getInboxCount: () =>
     request<InboxCountResponse>("/api/inbox/count"),
+  getInboxItem: (itemId: string) =>
+    request<InboxItem>(
+      `/api/inbox/${encodeURIComponent(itemId)}`,
+    ),
+  markInboxItemRead: (itemId: string) =>
+    request<{ read: boolean }>(
+      `/api/inbox/${encodeURIComponent(itemId)}/read`,
+      { method: "POST" },
+    ),
+  markInboxItemUnread: (itemId: string) =>
+    request<{ read: boolean }>(
+      `/api/inbox/${encodeURIComponent(itemId)}/unread`,
+      { method: "POST" },
+    ),
   resolveInboxItem: (itemId: string) =>
     request<{ resolved: boolean }>(
       `/api/inbox/${encodeURIComponent(itemId)}/resolve`,
@@ -1173,76 +1252,37 @@ export const api = {
 
   // --- Uploaded project documents ---
 
+  getUploadConfig: (sessionId: string) =>
+    request<UploadConfig>(`/api/projects/${sessionId}/uploads/config`),
+
   async listUploads(sessionId: string) {
     return request<{ session_id: string; documents: UploadedDocument[] }>(
       `/api/projects/${sessionId}/uploads`,
     );
   },
 
-  async uploadDocument(sessionId: string, file: File) {
-    const token = getToken();
-    const form = new FormData();
-    form.append("file", file);
-    let res: Response;
-    try {
-      res = await fetch(`/api/projects/${sessionId}/uploads`, {
-        method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: form,
-        credentials: "include",
-      });
-    } catch (err) {
-      if (isAbortError(err)) {
-        throw new ApiError({ status: 0, kind: "aborted", message: "Upload cancelled." });
-      }
-      throw new ApiError({
-        status: 0,
-        kind: "network",
-        message: "Couldn't reach the server. Check your connection and try again.",
-      });
-    }
-    const body = await parseResponseBody(res);
-    if (!res.ok) {
-      const apiError = normalizeErrorResponse(res.status, res.headers, body);
-      if (res.status === 401) fireAuthExpired();
-      throw apiError;
-    }
-    return body as {
-      id: string;
-      filename: string;
-      size_bytes: number;
-      extracted_text_chars: number;
-    };
-  },
+  uploadDocument: (
+    sessionId: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) => uploadFile(`/api/projects/${sessionId}/uploads`, file, onProgress),
 
-  async downloadUpload(sessionId: string, documentId: string, filename: string) {
-    const token = getToken();
-    let res: Response;
-    try {
-      res = await fetch(
-        `/api/projects/${sessionId}/uploads/${encodeURIComponent(documentId)}/download`,
-        {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          credentials: "include",
-        },
-      );
-    } catch (err) {
-      if (isAbortError(err)) {
-        throw new ApiError({ status: 0, kind: "aborted", message: "Download cancelled." });
-      }
-      throw new ApiError({
-        status: 0,
-        kind: "network",
-        message: "Couldn't reach the server. Check your connection and try again.",
-      });
-    }
-    if (!res.ok) {
-      const body = await parseResponseBody(res);
-      const apiError = normalizeErrorResponse(res.status, res.headers, body);
-      if (res.status === 401) fireAuthExpired();
-      throw apiError;
-    }
-    triggerBlobDownload(await res.blob(), filename);
+  replaceUpload: (
+    sessionId: string,
+    documentId: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) => uploadFile(
+    `/api/projects/${sessionId}/uploads/${encodeURIComponent(documentId)}`,
+    file,
+    onProgress,
+  ),
+
+  async downloadUpload(sessionId: string, documentId: string) {
+    const { url } = await request<{ url: string; expires_in: number }>(
+      `/api/projects/${sessionId}/uploads/${encodeURIComponent(documentId)}/download`,
+    );
+    window.location.assign(url);
   },
 
   async deleteUpload(sessionId: string, documentId: string) {
