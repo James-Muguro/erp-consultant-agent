@@ -106,6 +106,7 @@ def list_eligible_consultants(
         .join(UserRoleRecord, UserRoleRecord.user_id == User.id)
         .filter(
             OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.status == "active",
             UserRoleRecord.role == "functional_consultant",
         )
         .order_by(User.email)

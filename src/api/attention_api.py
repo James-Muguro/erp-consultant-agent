@@ -109,7 +109,7 @@ def get_inbox_item(
     current_user: User = Depends(require_permission(Permission.INBOX_READ)),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    item = attention_service.get_item(db, item_id)
+    item = attention_service.get_item(db, item_id, current_user.id)
     if item is None or item.recipient_user_id != current_user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")
     if item.read_at is None:
@@ -149,7 +149,7 @@ def resolve_item(
     current_user: User = Depends(require_permission(Permission.INBOX_READ)),
     db: Session = Depends(get_db),
 ) -> Dict[str, bool]:
-    item = attention_service.get_item(db, item_id)
+    item = attention_service.get_item(db, item_id, current_user.id)
     if (
         item is None
         or item.recipient_user_id != current_user.id
@@ -161,7 +161,7 @@ def resolve_item(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")
 
     ok = attention_service.resolve_attention_item(
-        db, item_id, current_user.id,
+        db, item_id, current_user.id, current_user.id,
     )
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Inbox item not found")

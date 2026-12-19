@@ -9,6 +9,7 @@ describe("ROUTES", () => {
       "/settings",
       "/inbox",
       "/inbox/:itemId",
+      "/accept-invitation",
       "/chat",
       "/chat/:sessionId",
       "/p/:sessionId/chat",

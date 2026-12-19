@@ -7,8 +7,7 @@ These tests exercise the real PostgreSQL schema and the real ORM model:
   * src/orchestrator_api.py         -- current-row selection query
 
 PostgreSQL is the production database, so these tests target PostgreSQL
-only. They do NOT use SQLite, they do NOT mock the database, and they do
-NOT define a replacement model.
+only. They do NOT mock the database or define a replacement model.
 
 Every test creates its own uniquely-prefixed session/document rows,
 commits them, and cleans them up on teardown. Tests do not depend on each

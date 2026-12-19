@@ -26,14 +26,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from src.db.base import init_db
 from src.orchestrator_api import _CSP_POLICY, app
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    init_db()
-    yield
 
 
 @pytest.fixture

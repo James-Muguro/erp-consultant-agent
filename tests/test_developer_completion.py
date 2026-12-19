@@ -35,8 +35,8 @@ Direct database setup:
     users, organizations, and opportunities are registered with
     cleanup_registry.
 
-PostgreSQL only. No SQLite branches, no DATABASE_URL override, no
-transaction-rollback isolation.
+PostgreSQL only. No DATABASE_URL override and no transaction-rollback
+isolation.
 """
 from __future__ import annotations
 

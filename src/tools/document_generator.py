@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +82,28 @@ def _sanitize_component(
         head = _truncate_utf8(text, max(0, budget))
         text = f"{head}{suffix}"
     return text
+
+
+def generated_document_filename(
+    document_type: str,
+    project_or_organization: str,
+    extension: str = ".docx",
+) -> str:
+    """Build a descriptive, URL-safe name that remains unique on regeneration."""
+    def slug(value: str, fallback: str) -> str:
+        normalized = unicodedata.normalize("NFKD", value)
+        ascii_value = normalized.encode("ascii", "ignore").decode("ascii")
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "-", ascii_value).strip("-_.").lower()
+        return (safe or fallback)[:48]
+
+    doc_type = slug(document_type, "document")
+    context = slug(project_or_organization, "organization")
+    suffix = extension.lower().lstrip(".")
+    if not re.fullmatch(r"[a-z0-9]{1,10}", suffix):
+        raise ValueError("Document extension must contain only letters and digits.")
+    timestamp = _utcnow().strftime("%Y%m%d-%H%M%S-%f")
+    unique = uuid.uuid4().hex
+    return f"{doc_type}_{context}_v{timestamp}_{unique}.{suffix}"
 
 
 def _process_scoped_label(base: str, process_name: Any) -> str:
@@ -225,6 +248,7 @@ class DocumentGenerator:
         from sqlalchemy import update as sa_update
 
         from src.db.base import SessionLocal
+        from src.auth.organization_audit import record_organization_audit
         from src.db.models import GeneratedDocument
 
         with open(filepath, 'rb') as f:
@@ -234,6 +258,7 @@ class DocumentGenerator:
 
         db = SessionLocal()
         try:
+            session = db.get(SessionRecord, session_id)
             db.execute(
                 sa_update(GeneratedDocument)
                 .where(
@@ -254,6 +279,20 @@ class DocumentGenerator:
                 content=content,
             )
             db.add(record)
+            if session is not None and session.organization_id is not None:
+                record_organization_audit(
+                    db,
+                    organization_id=session.organization_id,
+                    actor_user_id=session.user_id,
+                    action="document.generated",
+                    target_type="generated_document",
+                    target_id=record.id,
+                    details={
+                        "filename": record.filename,
+                        "phase": phase,
+                        "label": label,
+                    },
+                )
             db.commit()
         except Exception:
             db.rollback()
@@ -276,15 +315,18 @@ class DocumentGenerator:
         phase: Optional[str] = None,
         label: Optional[str] = None,
     ) -> str:
-        safe_prefix = _sanitize_component(prefix, fallback="document", max_bytes=48)
-        safe_name = _sanitize_component(name, fallback="unnamed", max_bytes=64)
-        safe_session = _sanitize_component(
-            session_id, fallback="no-session", max_bytes=48,
-        ) if session_id else "no-session"
+        project_name = name
+        if session_id:
+            from src.db.base import SessionLocal
 
-        timestamp = _utcnow().strftime('%Y%m%d_%H%M%S')
-        unique = uuid.uuid4().hex[:8]
-        filename = f"{safe_prefix}_{safe_session}_{safe_name}_{timestamp}_{unique}.docx"
+            db = SessionLocal()
+            try:
+                session = db.get(SessionRecord, session_id)
+                if session is not None:
+                    project_name = session.project_name
+            finally:
+                db.close()
+        filename = generated_document_filename(prefix, project_name)
 
         filepath = self.output_dir / filename
 
@@ -4124,6 +4166,7 @@ def list_eligible_erp_users(db: Session, session_id: str) -> list[dict]:
         .join(UserRoleRecord, UserRoleRecord.user_id == User.id)
         .filter(
             OrganizationMembership.organization_id == session.organization_id,
+            OrganizationMembership.status == "active",
             UserRoleRecord.role == "erp_user",
         )
         .all()
@@ -4229,10 +4272,7 @@ def generate_tender_response(
                 doc.add_heading("Response Notes", level=3)
                 doc.add_paragraph(str(r["fit_response_comment"]))
 
-        safe_title = _sanitize_component(title, fallback="tender", max_bytes=48)
-        timestamp = _utcnow().strftime('%Y%m%d_%H%M%S')
-        unique = uuid.uuid4().hex[:8]
-        filename = f"tender_response_{safe_title}_{timestamp}_{unique}.docx"
+        filename = generated_document_filename("tender_response", title)
         filepath = self.output_dir / filename
         _atomic_save_docx(doc, filepath)
         self.logger.log_tool_usage(

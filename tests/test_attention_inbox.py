@@ -29,8 +29,8 @@ Direct database setup:
     organization, and opportunity is registered with cleanup_registry so
     the shared PostgreSQL database is left clean.
 
-PostgreSQL only: no SQLite branches, no DATABASE_URL override, no
-transaction-rollback isolation.
+PostgreSQL only: no DATABASE_URL override and no transaction-rollback
+isolation.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ import pytest
 
 from src.db.base import SessionLocal
 from src.db.models import (
+    AttentionItem,
     Opportunity,
     Organization,
     OrganizationMembership,
@@ -267,7 +268,9 @@ class TestInboxListing:
             db, recipient_user_id=user_id,
             source_type=attention_service.SOURCE_TYPE_BID_WON,
         )
-        assert attention_service.resolve_attention_item(db, item_id, user_id)
+        assert attention_service.resolve_attention_item(
+            db, item_id, user_id, user_id,
+        )
         db.commit()
 
         r = client.get("/api/inbox/history", headers=auth_headers)
@@ -283,7 +286,9 @@ class TestInboxListing:
             db, recipient_user_id=user_id,
             source_type=attention_service.SOURCE_TYPE_BID_WON,
         )
-        assert attention_service.resolve_attention_item(db, item_id, user_id)
+        assert attention_service.resolve_attention_item(
+            db, item_id, user_id, user_id,
+        )
         db.commit()
 
         r = client.get("/api/inbox", headers=auth_headers)
@@ -352,8 +357,75 @@ class TestRecipientIsolation:
             "/api/inbox/count", headers=headers_b,
         ).json()
 
-        assert a_count == {"pending": 2}
-        assert b_count == {"pending": 1}
+        assert a_count == {"pending": 2, "unread": 2}
+        assert b_count == {"pending": 1, "unread": 1}
+
+
+class TestOrganizationMembershipIsolation:
+    def test_suspended_and_removed_members_cannot_reach_org_notifications(
+        self, client, auth_headers, db, cleanup_registry,
+    ):
+        owner_id = _user_id(client, auth_headers)
+        org_id = _insert_org_with_owner(db, owner_id, "Notification isolation")
+        member_headers = _signup_with_role(
+            client, cleanup_registry, "functional_consultant",
+        )
+        member_id = _user_id(client, member_headers)
+        db.add(OrganizationMembership(
+            id=uuid.uuid4().hex,
+            organization_id=org_id,
+            user_id=member_id,
+            role="member",
+        ))
+        db.commit()
+        item_id = _make_item(
+            db,
+            recipient_user_id=member_id,
+            source_type=attention_service.SOURCE_TYPE_BID_WON,
+            organization_id=org_id,
+        )
+
+        suspended = client.patch(
+            f"/api/organizations/{org_id}/members/{member_id}",
+            json={"status": "suspended"},
+            headers=auth_headers,
+        )
+        assert suspended.status_code == 200, suspended.text
+        assert client.get("/api/inbox", headers=member_headers).json() == {
+            "items": [],
+        }
+        assert client.get(
+            f"/api/inbox/{item_id}", headers=member_headers,
+        ).status_code == 404
+        for action in ("read", "unread", "resolve"):
+            assert client.post(
+                f"/api/inbox/{item_id}/{action}", headers=member_headers,
+            ).status_code == 404
+
+        reactivated = client.patch(
+            f"/api/organizations/{org_id}/members/{member_id}",
+            json={"status": "active"},
+            headers=auth_headers,
+        )
+        assert reactivated.status_code == 200, reactivated.text
+        assert item_id in {
+            item["id"]
+            for item in client.get(
+                "/api/inbox", headers=member_headers,
+            ).json()["items"]
+        }
+
+        removed = client.delete(
+            f"/api/organizations/{org_id}/members/{member_id}",
+            headers=auth_headers,
+        )
+        assert removed.status_code == 200, removed.text
+        assert client.get("/api/inbox", headers=member_headers).json() == {
+            "items": [],
+        }
+        assert db.query(AttentionItem).filter(
+            AttentionItem.id == item_id,
+        ).count() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +435,7 @@ class TestPendingCount:
     def test_count_starts_at_zero_for_new_user(self, client, auth_headers):
         r = client.get("/api/inbox/count", headers=auth_headers)
         assert r.status_code == 200
-        assert r.json() == {"pending": 0}
+        assert r.json() == {"pending": 0, "unread": 0}
 
     def test_count_reflects_pending_only(self, client, auth_headers, db):
         user_id = _user_id(client, auth_headers)
@@ -371,11 +443,13 @@ class TestPendingCount:
                    source_type=attention_service.SOURCE_TYPE_BID_WON)
         resolved_id = _make_item(db, recipient_user_id=user_id,
                                  source_type=attention_service.SOURCE_TYPE_BID_WON)
-        assert attention_service.resolve_attention_item(db, resolved_id, user_id)
+        assert attention_service.resolve_attention_item(
+            db, resolved_id, user_id, user_id,
+        )
         db.commit()
 
         r = client.get("/api/inbox/count", headers=auth_headers)
-        assert r.json() == {"pending": 1}
+        assert r.json() == {"pending": 1, "unread": 1}
 
 
 # ---------------------------------------------------------------------------

@@ -115,6 +115,9 @@ export function isPermission(value: string): value is Permission {
 export const ORGANIZATION_PRIVILEGES = [
   "org:member:manage",
   "org:settings:edit",
+  "org:projects:read",
+  "org:projects:manage",
+  "org:audit:read",
 ] as const;
 
 export type OrganizationPrivilege = (typeof ORGANIZATION_PRIVILEGES)[number];

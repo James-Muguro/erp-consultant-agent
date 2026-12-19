@@ -13,6 +13,7 @@ import { OpportunityWorkspacePage } from "../pages/OpportunityWorkspacePage";
 import { CaseStudyPage } from "../pages/CaseStudyPage";
 import { InboxPage } from "./InboxPage";
 import { InboxDetailPage } from "./InboxDetailPage";
+import { AcceptInvitationPage } from "../pages/AcceptInvitationPage";
 
 /**
  * Single source of truth for authenticated route metadata.
@@ -57,6 +58,11 @@ export interface RouteConfig {
  * ones they would otherwise be shadowed by.
  */
 export const ROUTES: RouteConfig[] = [
+  {
+    path: "/accept-invitation",
+    element: <AcceptInvitationPage />,
+    hasWorkspace: false,
+  },
   {
     path: "/inbox/:itemId",
     element: <InboxDetailPage />,

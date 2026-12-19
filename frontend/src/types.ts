@@ -21,6 +21,64 @@ export interface OrganizationSummary {
   role: string;
 }
 
+export interface OrganizationDetails extends OrganizationSummary {
+  project_limit: number | null;
+  created_at: string;
+}
+
+export interface OrganizationMember {
+  user_id: string;
+  email: string;
+  name: string | null;
+  role: "owner" | "admin" | "member";
+  status: "active" | "suspended";
+  joined_at: string | null;
+  application_roles: string[];
+}
+
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: "admin" | "member";
+  created_at?: string;
+  expires_at: string;
+}
+
+export interface OrganizationProject {
+  session_id: string;
+  project_name: string;
+  module: string;
+  erp_system: string;
+  current_phase: string;
+  updated_at: string;
+  uploaded_documents: Array<{ id: string; filename: string; kind: "uploaded" }>;
+  generated_documents: Array<{
+    id: string;
+    filename: string;
+    label: string;
+    kind: "generated";
+  }>;
+  assignments: Array<{
+    user_id: string;
+    email: string;
+    name: string | null;
+    artifact_type: string;
+    is_signatory: boolean;
+    is_uat_participant: boolean;
+  }>;
+}
+
+export interface OrganizationAuditEvent {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
 export interface User {
   id: string;
   email: string;

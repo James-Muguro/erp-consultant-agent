@@ -32,16 +32,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.config.settings import settings
-from src.db.base import SessionLocal, init_db
+from src.db.base import SessionLocal
 from src.db.models import User
 from src.email import reset_email_provider, set_email_provider
 from src.orchestrator_api import app
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    init_db()
-    yield
 
 
 @pytest.fixture

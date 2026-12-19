@@ -180,11 +180,9 @@ class Organization(Base):
     """Tenant context. Created by an 'organization' signup, at which point
     the creating user becomes an OrganizationMembership with role='owner'.
 
-    Deliberately minimal at this stage: id, name, creator attribution,
-    timestamp. Fields for capabilities that do not yet have a design
-    (billing, project-visibility policy, subscription state, firm
-    knowledge base) are NOT invented here - each will arrive via its own
-    migration when the capability is actually built.
+    Tenant profile and project_limit are organization-scoped. The limit
+    is enforced on project creation while locking this row. Billing and
+    subscription state are not represented in this schema.
 
     created_by is nullable with SET NULL, matching the attribution pattern
     on sessions.user_id and review_actions.user_id. If the creating user
@@ -196,12 +194,20 @@ class Organization(Base):
 
     id = Column(String, primary_key=True)
     name = Column(String, nullable=False)
+    project_limit = Column(Integer, nullable=True)
     created_by = Column(
         String,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "project_limit IS NULL OR project_limit BETWEEN 1 AND 10000",
+            name="ck_organizations_project_limit",
+        ),
+    )
 
 
 class OrganizationMembership(Base):
@@ -219,10 +225,10 @@ class OrganizationMembership(Base):
     two membership rows in the same organization. A user can be a member
     of many organizations simultaneously via many rows here.
 
-    v1 has no soft-delete / 'inactive' state. A membership exists or it
-    does not; leaving an organization deletes the row. If a pending or
-    suspended state is introduced later, it becomes a column here and a
-    filter in the RBAC lookup.
+    Suspended memberships remain available to administrators for audit
+    and reactivation, but all access-control and project-discovery
+    helpers require status='active'. Removal deletes the membership;
+    ownership transfer is an explicit atomic role transition.
     """
     __tablename__ = "organization_memberships"
 
@@ -238,12 +244,82 @@ class OrganizationMembership(Base):
         nullable=False, index=True,
     )
     role = Column(String, nullable=False)  # 'owner' | 'admin' | 'member'
+    status = Column(
+        String, nullable=False, default="active", server_default=text("'active'"),
+    )
+    suspended_at = Column(DateTime(timezone=True), nullable=True)
+    suspended_by_user_id = Column(
+        String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
     __table_args__ = (
         UniqueConstraint(
             "organization_id", "user_id",
             name="uq_organization_membership_org_user",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'suspended')",
+            name="ck_organization_memberships_status",
+        ),
+    )
+
+
+class OrganizationInvitation(Base):
+    """Single-use, expiring invitation to an organization.
+
+    Only the token digest is stored; the raw token is delivered once by
+    email and is never persisted or logged.
+    """
+    __tablename__ = "organization_invitations"
+
+    id = Column(String, primary_key=True)
+    organization_id = Column(
+        String, ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    email = Column(String, nullable=False, index=True)
+    role = Column(String, nullable=False)
+    token_hash = Column(String, nullable=False, unique=True, index=True)
+    invited_by_user_id = Column(
+        String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('admin', 'member')",
+            name="ck_organization_invitations_role",
+        ),
+    )
+
+
+class OrganizationAuditEvent(Base):
+    """Tenant-scoped audit history for administrative and document actions."""
+    __tablename__ = "organization_audit_events"
+
+    id = Column(String, primary_key=True)
+    organization_id = Column(
+        String, ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    actor_user_id = Column(
+        String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+        index=True,
+    )
+    action = Column(String, nullable=False)
+    target_type = Column(String, nullable=False)
+    target_id = Column(String, nullable=True)
+    details = Column(_json_type()(), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, index=True)
+
+    __table_args__ = (
+        Index(
+            "ix_org_audit_org_created",
+            "organization_id", "created_at",
         ),
     )
 

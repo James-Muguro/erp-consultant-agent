@@ -34,6 +34,11 @@ import type {
   EligibleConsultant,
   CaseStudyResponse,
   GrantRecord,
+  OrganizationDetails,
+  OrganizationMember,
+  OrganizationInvitation,
+  OrganizationProject,
+  OrganizationAuditEvent,
 } from "../types";
 import { parseSseChunk } from "./sse";
 
@@ -708,6 +713,202 @@ export const api = {
 
   async me() {
     return request<User>("/api/auth/me");
+  },
+
+  async organization(organizationId: string): Promise<OrganizationDetails> {
+    return request<OrganizationDetails>(
+      `/api/organizations/${encodeURIComponent(organizationId)}`,
+    );
+  },
+
+  async updateOrganization(
+    organizationId: string,
+    changes: { name?: string; project_limit?: number | null },
+  ): Promise<OrganizationDetails> {
+    return request<OrganizationDetails>(
+      `/api/organizations/${encodeURIComponent(organizationId)}`,
+      { method: "PATCH", body: JSON.stringify(changes) },
+    );
+  },
+
+  async organizationMembers(
+    organizationId: string,
+    search = "",
+  ): Promise<{ members: OrganizationMember[] }> {
+    const query = search.trim()
+      ? `?search=${encodeURIComponent(search.trim())}`
+      : "";
+    return request<{ members: OrganizationMember[] }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/members${query}`,
+    );
+  },
+
+  async updateOrganizationMember(
+    organizationId: string,
+    userId: string,
+    changes: { role?: "admin" | "member"; status?: "active" | "suspended" },
+  ): Promise<OrganizationMember> {
+    return request<OrganizationMember>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: JSON.stringify(changes) },
+    );
+  },
+
+  async removeOrganizationMember(
+    organizationId: string,
+    userId: string,
+  ): Promise<{ removed: boolean }> {
+    return request<{ removed: boolean }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  async createOrganizationInvitation(
+    organizationId: string,
+    email: string,
+    role: "admin" | "member",
+  ): Promise<OrganizationInvitation> {
+    return request<OrganizationInvitation>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/invitations`,
+      { method: "POST", body: JSON.stringify({ email, role }) },
+    );
+  },
+
+  async organizationInvitations(
+    organizationId: string,
+  ): Promise<{ invitations: OrganizationInvitation[] }> {
+    return request<{ invitations: OrganizationInvitation[] }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/invitations`,
+    );
+  },
+
+  async revokeOrganizationInvitation(
+    organizationId: string,
+    invitationId: string,
+  ): Promise<{ revoked: boolean }> {
+    return request<{ revoked: boolean }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  async acceptOrganizationInvitation(token: string): Promise<{
+    organization_id: string;
+    role: string;
+  }> {
+    return request("/api/organizations/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  async transferOrganizationOwnership(
+    organizationId: string,
+    userId: string,
+  ): Promise<{ owner_user_id: string }> {
+    return request<{ owner_user_id: string }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/transfer-ownership`,
+      { method: "POST", body: JSON.stringify({ user_id: userId }) },
+    );
+  },
+
+  async organizationProjects(
+    organizationId: string,
+  ): Promise<{ projects: OrganizationProject[] }> {
+    return request<{ projects: OrganizationProject[] }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/projects`,
+    );
+  },
+
+  async downloadOrganizationProjectDocument(
+    organizationId: string,
+    sessionId: string,
+    documentId: string,
+    kind: "uploaded" | "generated",
+    filename: string,
+  ): Promise<void> {
+    const token = getToken();
+    const collection = kind === "uploaded" ? "uploaded-documents" : "generated-documents";
+    let response: Response;
+    try {
+      response = await fetch(
+        `/api/organizations/${encodeURIComponent(organizationId)}/projects/${encodeURIComponent(sessionId)}/${collection}/${encodeURIComponent(documentId)}/download`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          credentials: "include",
+        },
+      );
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw new ApiError({ status: 0, kind: "aborted", message: "Download cancelled." });
+      }
+      throw new ApiError({
+        status: 0,
+        kind: "network",
+        message: "Couldn't reach the server. Check your connection and try again.",
+      });
+    }
+    if (!response.ok) {
+      const body = await parseResponseBody(response);
+      const apiError = normalizeErrorResponse(response.status, response.headers, body);
+      if (response.status === 401) fireAuthExpired();
+      throw apiError;
+    }
+    triggerBlobDownload(await response.blob(), filename);
+  },
+
+  async reassignOrganizationWork(
+    organizationId: string,
+    fromUserId: string,
+    toUserId: string,
+  ): Promise<{ reassigned_grants: number }> {
+    return request<{ reassigned_grants: number }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/reassign-work`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          from_user_id: fromUserId,
+          to_user_id: toUserId,
+        }),
+      },
+    );
+  },
+
+  async createOrganizationProjectGrant(
+    organizationId: string,
+    sessionId: string,
+    grant: {
+      user_id: string;
+      artifact_type: string;
+      is_signatory?: boolean;
+      is_uat_participant?: boolean;
+    },
+  ) {
+    return request(
+      `/api/organizations/${encodeURIComponent(organizationId)}/projects/${encodeURIComponent(sessionId)}/grants`,
+      { method: "POST", body: JSON.stringify(grant) },
+    );
+  },
+
+  async revokeOrganizationProjectGrant(
+    organizationId: string,
+    sessionId: string,
+    userId: string,
+    artifactType: string,
+  ): Promise<{ revoked: boolean }> {
+    return request<{ revoked: boolean }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/projects/${encodeURIComponent(sessionId)}/grants/${encodeURIComponent(userId)}/${encodeURIComponent(artifactType)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  async organizationAudit(
+    organizationId: string,
+  ): Promise<{ events: OrganizationAuditEvent[] }> {
+    return request<{ events: OrganizationAuditEvent[] }>(
+      `/api/organizations/${encodeURIComponent(organizationId)}/audit`,
+    );
   },
 
   async updateAccountSettings(name: string) {

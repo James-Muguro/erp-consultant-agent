@@ -17,7 +17,6 @@ It deliberately does NOT:
   * override DATABASE_URL (tests use the configured PostgreSQL URL);
   * create or migrate the schema (the database is expected to be at
     the current Alembic head before the suite runs);
-  * introduce SQLite compatibility branches;
   * wrap tests in a transaction rollback - the application's services
     commit internally, and the isolation strategy is unique test data
     plus the cleanup_registry teardown, matching the pattern already
@@ -32,11 +31,38 @@ reset would wipe it out.
 from __future__ import annotations
 
 import uuid
+import os
 from typing import List, Tuple
 
 import pytest
+from sqlalchemy.engine import make_url
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
+
+
+def _require_local_postgres_test_database() -> None:
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError(
+            "Tests require DATABASE_URL from scripts/run_tests.ps1 or "
+            "scripts/run_tests.sh."
+        )
+    try:
+        parsed = make_url(database_url)
+    except Exception as exc:
+        raise RuntimeError("Tests require a valid local PostgreSQL URL.") from exc
+    if (
+        parsed.drivername.split("+", 1)[0] != "postgresql"
+        or parsed.host != "localhost"
+        or parsed.port != 5433
+    ):
+        raise RuntimeError(
+            "Refusing to run tests unless DATABASE_URL targets "
+            "PostgreSQL at localhost:5433."
+        )
+
+
+_require_local_postgres_test_database()
 
 from src.db.base import SessionLocal
 from src.db.models import (

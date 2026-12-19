@@ -561,7 +561,10 @@ class DbSessionService(InMemorySessionService):
             # (organization_id, user_id).
             user_org_ids_subq = (
                 select(OrganizationMembership.organization_id)
-                .where(OrganizationMembership.user_id == user_id)
+                .where(
+                    OrganizationMembership.user_id == user_id,
+                    OrganizationMembership.status == "active",
+                )
                 .scalar_subquery()
             )
 

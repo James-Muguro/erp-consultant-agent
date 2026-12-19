@@ -2,16 +2,12 @@
 Regression tests for cascading deletes.
 
 A session's child rows must be removed by FK cascade when the session
-is deleted. This is only meaningful if FK enforcement is actually
-active — SQLite defaults to enforcement OFF, so the app's engine
-configuration must explicitly enable it (see src/db/base.py).
+is deleted. These tests run against PostgreSQL, where foreign-key
+enforcement is provided by the database.
 
 Two things are tested:
 
-  1. That FK enforcement is on (test_foreign_key_enforcement_is_active).
-     A focused, diagnostic check for the SQLite PRAGMA. If this fails,
-     every other test in this file will also fail — with a clearer
-     error message here than from the cascade assertions.
+  1. That the expected session foreign keys declare ON DELETE CASCADE.
 
   2. That deleting a session actually cascades to the tables whose
      rows reference it via session_id (test_deleting_session_cascades_*).
@@ -32,7 +28,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import inspect
 
 from src.db.base import engine as db_engine
 from src.memory import agent_memory
@@ -64,31 +60,27 @@ def cascade_session():
 
 
 # ---------------------------------------------------------------------------
-# FK enforcement check
+# FK constraint declarations
 # ---------------------------------------------------------------------------
-def test_foreign_key_enforcement_is_active():
-    """If this fails on SQLite, cascading deletes silently leave
-    orphaned rows behind — delete_session returns True but the child
-    tables still contain rows pointing at the deleted session.
-
-    Postgres and other server-side engines enforce FKs unconditionally
-    by default, so the PRAGMA check is SQLite-specific. On other engines
-    the test is skipped rather than failed, since there's nothing to
-    configure."""
-    if db_engine.dialect.name != "sqlite":
-        pytest.skip(
-            f"{db_engine.dialect.name} enforces foreign keys by default"
-        )
-
-    with db_engine.connect() as conn:
-        result = conn.execute(text("PRAGMA foreign_keys")).scalar()
-
-    assert result == 1, (
-        "PRAGMA foreign_keys is OFF for SQLite. Cascading deletes on "
-        "delete_session are silently non-functional. See src/db/base.py — "
-        "the engine needs an event listener that runs `PRAGMA foreign_keys=ON` "
-        "for every new connection."
+def test_project_intelligence_foreign_keys_declare_cascade():
+    inspector = inspect(db_engine)
+    tables = (
+        "requirement_items",
+        "process_steps",
+        "solution_decisions",
+        "test_case_records",
+        "training_step_records",
+        "project_issues",
+        "trace_links",
     )
+    for table in tables:
+        foreign_keys = inspector.get_foreign_keys(table)
+        assert any(
+            "session_id" in key["constrained_columns"]
+            and key["referred_table"] == "sessions"
+            and key.get("options", {}).get("ondelete") == "CASCADE"
+            for key in foreign_keys
+        ), f"{table} must cascade deletes from its owning session"
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +91,7 @@ def test_deleting_session_cascades_to_project_intelligence_tables(cascade_sessio
     session_id FK with ON DELETE CASCADE, delete the session, and verify
     every one of those tables is now empty for that session.
 
-    This is the core regression test. It would have caught the original
-    Stage 0 bug where SQLite's default FK enforcement (OFF) silently
-    allowed orphaned rows to persist after a session delete."""
+    This is the core regression test for the PostgreSQL cascade contract."""
     session_id = cascade_session
 
     # Populate every table that cascades via session_id.

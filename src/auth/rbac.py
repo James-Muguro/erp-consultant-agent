@@ -103,13 +103,24 @@ def grant_role(db: Session, user_id: str, role: UserRole) -> UserRoleRecord:
 def get_membership(
     db: Session, user_id: str, organization_id: str,
 ) -> Optional[OrganizationMembership]:
-    """Return the membership row for (user, org), or None.
+    """Return an active membership row for (user, org), or None."""
+    if not organization_id:
+        return None
+    return (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.status == "active",
+        )
+        .first()
+    )
 
-    v1 has no soft-delete or 'inactive' state for memberships - a
-    membership exists or it does not. The word 'active' in the agreed
-    architecture is a value, not a schema feature: leaving an org is a
-    row deletion.
-    """
+
+def get_membership_record(
+    db: Session, user_id: str, organization_id: str,
+) -> Optional[OrganizationMembership]:
+    """Return a membership in any state for administrative lifecycle actions."""
     if not organization_id:
         return None
     return (
@@ -160,7 +171,10 @@ def list_organizations_for_user(
             Organization,
             Organization.id == OrganizationMembership.organization_id,
         )
-        .filter(OrganizationMembership.user_id == user_id)
+        .filter(
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembership.status == "active",
+        )
         .order_by(Organization.name)
         .all()
     )

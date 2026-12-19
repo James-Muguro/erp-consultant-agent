@@ -293,3 +293,14 @@ def test_organization_owner_privileges_are_separate_from_application_roles():
     # The organization privilege table keys on OrganizationRole, not
     # on UserRole — reinforcing the two axes are wired independently.
     assert set(ORG_ROLE_PRIVILEGES.keys()) == set(OrganizationRole)
+
+
+def test_organization_roles_have_scoped_administration_ceiling():
+    owner = ORG_ROLE_PRIVILEGES[OrganizationRole.OWNER]
+    admin = ORG_ROLE_PRIVILEGES[OrganizationRole.ADMIN]
+    member = ORG_ROLE_PRIVILEGES[OrganizationRole.MEMBER]
+
+    assert owner == set(OrganizationPrivilege)
+    assert admin == owner
+    assert OrganizationPrivilege.MEMBER_MANAGE not in member
+    assert member == {OrganizationPrivilege.PROJECTS_READ}

@@ -393,6 +393,7 @@ def list_eligible_erp_users(
         )
         .filter(
             OrganizationMembership.organization_id == session.organization_id,
+            OrganizationMembership.status == "active",
             UserRoleRecord.role == "erp_user",
         )
         .order_by(User.email.asc())

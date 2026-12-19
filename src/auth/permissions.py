@@ -41,10 +41,11 @@ protecting anything. Current gaps:
   * ERP User 'My tickets/requests' - no ticket/request entity.
   * Business Development 'Content library', 'Testimonial/outcome tracker' - no
     corresponding entities or endpoints.
-  * Organization 'Cross-project analytics', 'Firm knowledge base',
-    'Billing/subscription', 'Invitations' - each requires new product
-    surfaces, none of which are part of the RBAC/multitenancy
-    foundation.
+  * Organization 'Cross-project analytics' and 'Billing/subscription' -
+    each requires a separate product surface. Organization profile,
+    invitations, membership administration, project oversight, grant
+    administration, and activity history are implemented as
+    organization-scoped privileges.
 
 Each of these is a separate feature, not a permission-module change.
 
@@ -338,17 +339,29 @@ class OrganizationRole(str, Enum):
 class OrganizationPrivilege(str, Enum):
     MEMBER_MANAGE = "org:member:manage"
     SETTINGS_EDIT = "org:settings:edit"
+    PROJECTS_READ = "org:projects:read"
+    PROJECTS_MANAGE = "org:projects:manage"
+    AUDIT_READ = "org:audit:read"
 
 
 ORG_ROLE_PRIVILEGES: dict = {
     OrganizationRole.OWNER: frozenset({
         OrganizationPrivilege.MEMBER_MANAGE,
         OrganizationPrivilege.SETTINGS_EDIT,
+        OrganizationPrivilege.PROJECTS_READ,
+        OrganizationPrivilege.PROJECTS_MANAGE,
+        OrganizationPrivilege.AUDIT_READ,
     }),
     OrganizationRole.ADMIN: frozenset({
         OrganizationPrivilege.MEMBER_MANAGE,
+        OrganizationPrivilege.SETTINGS_EDIT,
+        OrganizationPrivilege.PROJECTS_READ,
+        OrganizationPrivilege.PROJECTS_MANAGE,
+        OrganizationPrivilege.AUDIT_READ,
     }),
-    OrganizationRole.MEMBER: frozenset(),
+    OrganizationRole.MEMBER: frozenset({
+        OrganizationPrivilege.PROJECTS_READ,
+    }),
 }
 
 

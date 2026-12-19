@@ -31,7 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.config.settings import settings
-from src.db.base import SessionLocal, init_db
+from src.db.base import SessionLocal
 from src.db.models import (
     AuthAuditEvent,
     AuthEmailVerificationToken,
@@ -53,12 +53,6 @@ _NEW_PASSWORD = "a-different-strong-password-7"
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    init_db()
-    yield
-
-
 @pytest.fixture
 def client():
     """HTTPS TestClient so Secure cookies are echoed on subsequent

@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 
 from src.auth.dependencies import get_current_user, get_db
+from src.auth.organization_audit import record_organization_audit
 from src.auth.guards import require_permission
 from src.auth.permissions import Permission
 from src.auth.rbac import get_membership
@@ -151,7 +152,10 @@ def _resolve_org_id(
     from src.db.models import OrganizationMembership
     rows = (
         db.query(OrganizationMembership.organization_id)
-        .filter(OrganizationMembership.user_id == current_user.id)
+        .filter(
+            OrganizationMembership.user_id == current_user.id,
+            OrganizationMembership.status == "active",
+        )
         .all()
     )
     org_ids = [r[0] for r in rows]
@@ -225,7 +229,10 @@ def list_opportunities(
     else:
         rows = (
             db.query(OrganizationMembership.organization_id)
-            .filter(OrganizationMembership.user_id == current_user.id)
+            .filter(
+                OrganizationMembership.user_id == current_user.id,
+                OrganizationMembership.status == "active",
+            )
             .all()
         )
         org_ids = [r[0] for r in rows]
@@ -433,6 +440,15 @@ async def upload_tor(
         added = svc.replace_requirements_from_extraction(
             db, opp=opp, extracted_rows=rows, source_format=source_format,
         )
+        record_organization_audit(
+            db,
+            organization_id=opp.organization_id,
+            actor_user_id=current_user.id,
+            action="document.uploaded",
+            target_type="opportunity_document",
+            target_id=opp.id,
+            details={"filename": filename, "source_format": source_format},
+        )
         db.commit()
     except Exception:
         # Best-effort storage cleanup, then re-raise.
@@ -596,6 +612,15 @@ def generate_response(
             "application/vnd.openxmlformats-officedocument."
             "wordprocessingml.document"
         ),
+    )
+    record_organization_audit(
+        db,
+        organization_id=opp.organization_id,
+        actor_user_id=current_user.id,
+        action="document.generated",
+        target_type="opportunity_generated_document",
+        target_id=doc.id,
+        details={"filename": doc.filename, "phase": doc.phase, "label": doc.label},
     )
     db.commit()
     return {

@@ -42,7 +42,6 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy import text
@@ -71,7 +70,14 @@ from src.auth.dependencies import (
     get_db,
     verify_csrf,
 )
+from src.auth.rate_limiting import (
+    DEFAULT_RATE_LIMIT,
+    client_ip as _client_ip,
+    _client_ip_for_rate_limit,
+    limiter,
+)
 from src.auth.guards import require_permission
+from src.auth.organization_audit import record_project_document_action
 from src.auth.permissions import (
     ORG_ROLE_PRIVILEGES,
     Permission,
@@ -98,7 +104,9 @@ from src.auth.schemas import (
 )
 from src.auth import service as auth_service
 from src.db.base import engine as db_engine, SessionLocal
-from src.db.models import User, Feedback, SessionRecord, ProjectDocument
+from src.db.models import (
+    User, Feedback, SessionRecord, ProjectDocument, Organization,
+)
 from src.utils.model_selection import TaskCategory
 from src.storage import object_storage
 from src.tools.document_extractor import (
@@ -164,6 +172,7 @@ app = FastAPI(title="ERP Orchestrator API", lifespan=lifespan)
 
 from src.api import (  # noqa: E402
     erp_user_api, grants_api, attention_api, opportunity_api,
+    organization_api,
 )
 # Both imports below are side-effect-only: importing each module runs
 # its module-level `register_source_adapter(...)` calls so the unified
@@ -176,6 +185,7 @@ app.include_router(erp_user_api.router)
 app.include_router(grants_api.router)
 app.include_router(attention_api.router)
 app.include_router(opportunity_api.router)
+app.include_router(organization_api.router)
 
 logger = get_logger(__name__)
 
@@ -230,56 +240,12 @@ REFRESH_RATE_LIMIT = "10000/minute" if _TESTING else "30/minute"
 PASSWORD_RESET_REQUEST_RATE_LIMIT = "10000/minute" if _TESTING else "3/minute"
 PASSWORD_RESET_COMPLETE_RATE_LIMIT = "10000/minute" if _TESTING else "20/minute"
 
-DEFAULT_RATE_LIMIT = "100000/minute" if _TESTING else "120/minute"
 CHAT_RATE_LIMIT = "100000/minute" if _TESTING else "30/minute"
 PHASE_RATE_LIMIT = "100000/minute" if _TESTING else "10/minute"
 UPLOAD_RATE_LIMIT = "100000/minute" if _TESTING else "15/minute"
 REPORT_RATE_LIMIT = "100000/minute" if _TESTING else "10/minute"
 
 
-def _client_ip(request: Request) -> Optional[str]:
-    """Resolve the client's IP address.
-
-    Trust model: the application sits behind `settings.trusted_proxy_hops`
-    trusted reverse proxies. Each trusted proxy appends the address it
-    observed to the right side of the X-Forwarded-For header, so the
-    rightmost N entries are the addresses appended by our N trusted
-    proxies. We take the Nth-from-the-right entry — the address the
-    outermost trusted proxy observed. Values a client supplies on the
-    left of that chain are discarded because the hop count ignores them.
-
-    When `trusted_proxy_hops == 0` (the default), X-Forwarded-For is
-    ignored entirely and the direct peer is used. This is the safe
-    default: it never accepts a spoofed header from an untrusted client.
-    Deployments behind a load balancer must set `trusted_proxy_hops` to
-    the number of proxies they control (typically 1 for a single LB).
-
-    This function backs both the rate-limit key and the audit-log client
-    IP so the two cannot drift.
-    """
-    hops = int(getattr(settings, "trusted_proxy_hops", 0) or 0)
-    if hops > 0:
-        xff = request.headers.get("x-forwarded-for")
-        if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                idx = max(0, len(parts) - hops)
-                return parts[idx]
-    if request.client is not None:
-        return request.client.host
-    return None
-
-
-def _client_ip_for_rate_limit(request: Request) -> str:
-    """Rate-limit key. Prefixed so the key cannot collide with any future
-    key source that uses a different value (e.g. a per-user key)."""
-    return f"ip:{_client_ip(request) or 'unknown'}"
-
-
-limiter = Limiter(
-    key_func=_client_ip_for_rate_limit,
-    default_limits=[DEFAULT_RATE_LIMIT],
-)
 app.state.limiter = limiter
 
 
@@ -1839,6 +1805,25 @@ def start_project(
     if req.organization_id is not None:
         if get_membership(db, current_user.id, req.organization_id) is None:
             raise HTTPException(status_code=404, detail="Organization not found")
+        organization = (
+            db.query(Organization)
+            .filter(Organization.id == req.organization_id)
+            .with_for_update()
+            .first()
+        )
+        if organization is None:
+            raise HTTPException(status_code=404, detail="Organization not found")
+        if organization.project_limit is not None:
+            project_count = (
+                db.query(SessionRecord)
+                .filter(SessionRecord.organization_id == organization.id)
+                .count()
+            )
+            if project_count >= organization.project_limit:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The organization has reached its project limit.",
+                )
 
     result = orchestrator.start_project(
         project_name=req.project_name,
@@ -2188,6 +2173,23 @@ def download_document(
 
     current = current_rows[0]
 
+    audit_db = SessionLocal()
+    try:
+        record_project_document_action(
+            audit_db,
+            session_id=session_id,
+            actor_user_id=current_user.id,
+            action="document.downloaded",
+            document_id=current.id,
+            filename=current.filename,
+        )
+        audit_db.commit()
+    except Exception:
+        audit_db.rollback()
+        raise
+    finally:
+        audit_db.close()
+
     logger.info(
         "Serving current generated document",
         session_id=session_id,
@@ -2287,6 +2289,14 @@ async def upload_project_document(
             extracted_text_chars=len(extracted),
         )
         db.add(record)
+        record_project_document_action(
+            db,
+            session_id=session_id,
+            actor_user_id=current_user.id,
+            action="document.uploaded",
+            document_id=doc_id,
+            filename=filename,
+        )
         db.commit()
     except Exception:
         try:
@@ -2377,6 +2387,15 @@ def download_project_document(
     except ObjectStorageError as e:
         raise HTTPException(status_code=502, detail=f"Could not create download URL: {e}")
 
+    record_project_document_action(
+        db,
+        session_id=session_id,
+        actor_user_id=current_user.id,
+        action="document.downloaded",
+        document_id=record.id,
+        filename=record.filename,
+    )
+    db.commit()
     return {"url": download_url, "expires_in": 300}
 
 
@@ -2402,6 +2421,14 @@ def delete_project_document(
             raise HTTPException(status_code=404, detail="Document not found for this session")
 
         storage_key = record.storage_key
+        record_project_document_action(
+            db,
+            session_id=session_id,
+            actor_user_id=current_user.id,
+            action="document.deleted",
+            document_id=record.id,
+            filename=record.filename,
+        )
         try:
             object_storage.delete_object(storage_key)
         except ObjectStorageNotConfigured as e:
@@ -2493,6 +2520,14 @@ async def replace_project_document(
         record.size_bytes = len(content)
         record.extracted_text_chars = len(extracted)
         record.user_id = current_user.id
+        record_project_document_action(
+            db,
+            session_id=session_id,
+            actor_user_id=current_user.id,
+            action="document.replaced",
+            document_id=record.id,
+            filename=record.filename,
+        )
         try:
             db.commit()
         except Exception:

@@ -36,7 +36,7 @@ from slowapi.errors import RateLimitExceeded
 from starlette.responses import JSONResponse
 
 from src.config.settings import settings
-from src.db.base import SessionLocal, init_db
+from src.db.base import SessionLocal
 from src.db.models import (
     AuthAuditEvent,
     AuthOtpRecord,
@@ -58,12 +58,6 @@ from src.orchestrator_api import (
     _client_ip_for_rate_limit,
     app,
 )
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    init_db()
-    yield
 
 
 @pytest.fixture

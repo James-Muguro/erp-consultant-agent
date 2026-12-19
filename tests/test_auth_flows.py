@@ -5,9 +5,9 @@ Scope: only `src.auth.flows`. No HTTP layer (Step 6 wires the routes).
 Email is intercepted via `set_email_provider`, so no SMTP connection is
 ever opened and no real credentials are used.
 
-The database is the project's configured database (SQLite by default,
-PostgreSQL in CI); schema is ensured via `init_db()` in a module-scoped
-fixture. Tests clean up after themselves by user email.
+The database is the local PostgreSQL test container; the runner applies
+the Alembic schema before pytest starts. Tests clean up after themselves
+by user email.
 
 Coverage:
     Signup
@@ -54,7 +54,7 @@ from sqlalchemy.orm import Session
 
 from src.auth import flows
 from src.auth.permissions import AccountType
-from src.db.base import SessionLocal, init_db
+from src.db.base import SessionLocal
 from src.db.models import (
     AuthAuditEvent,
     AuthEmailVerificationToken,
@@ -72,13 +72,6 @@ from src.email import reset_email_provider, set_email_provider
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    """Ensure the DB has the auth tables. Idempotent."""
-    init_db()
-    yield
-
-
 @pytest.fixture
 def db() -> Generator[Session, None, None]:
     session = SessionLocal()

@@ -28,8 +28,8 @@ Coverage:
     - describe_llm_configuration returns the expected keys.
 
   Directory initialization
-    - init_directories creates output_dir, logs_dir, and the SQLite
-      parent directory.
+    - init_directories creates output_dir and logs_dir and preserves
+      the configured PostgreSQL connection URL.
 
 Test hermeticity:
   Every Settings() call passes _env_file=None. This disables reading
@@ -406,20 +406,18 @@ class TestDirectoryInitialization:
         assert Path(settings.output_dir).is_dir()
         assert Path(settings.logs_dir).is_dir()
 
-    def test_creates_sqlite_parent_directory(self, env, tmp_path):
-        """The default SQLite DSN points at output/erp_agent.db. Without
-        creating the parent directory, the first DB connection fails
-        with an opaque 'unable to open database file'. The review added
-        parent-directory creation to init_directories."""
-        db_path = tmp_path / "nested" / "data" / "erp_agent.db"
+    def test_preserves_postgresql_database_configuration(self, env, tmp_path):
+        database_url = "postgresql+psycopg2://localhost:5433/testdb"
         env(
             OUTPUT_DIR=str(tmp_path / "out"),
             LOGS_DIR=str(tmp_path / "logs"),
-            DATABASE_URL=f"sqlite:///{db_path}",
+            DATABASE_URL=database_url,
         )
         settings = _settings()
         settings.init_directories()
-        assert db_path.parent.is_dir()
+        assert settings.database_url == database_url
+        assert Path(settings.output_dir).is_dir()
+        assert Path(settings.logs_dir).is_dir()
 
     def test_init_directories_is_idempotent(self, env, tmp_path):
         """Calling init_directories twice must not raise — some callers

@@ -26,9 +26,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from sqlalchemy import and_, exists, or_
 from sqlalchemy.orm import Session
 
-from src.db.models import AttentionItem
+from src.db.models import AttentionItem, OrganizationMembership
 
 
 SOURCE_TYPE_ERP_USER_REQUEST = "erp_user_request"
@@ -147,11 +148,17 @@ def create_attention_item(
 
 
 def resolve_attention_item(
-    db: Session, item_id: str, resolved_by_user_id: str,
+    db: Session,
+    item_id: str,
+    resolved_by_user_id: str,
+    recipient_user_id: str,
 ) -> bool:
     """Mark one item resolved. Returns False if the item does not exist
-    or is already resolved. Does not commit."""
-    item = db.get(AttentionItem, item_id)
+    or is already resolved or is outside the recipient's active tenant
+    memberships. Does not commit."""
+    item = _recipient_item_query(db, recipient_user_id).filter(
+        AttentionItem.id == item_id,
+    ).first()
     if item is None or item.status != STATUS_PENDING:
         return False
     item.status = STATUS_RESOLVED
@@ -197,9 +204,8 @@ def list_pending(
     db: Session, recipient_user_id: str,
 ) -> List[AttentionItem]:
     return (
-        db.query(AttentionItem)
+        _recipient_item_query(db, recipient_user_id)
         .filter(
-            AttentionItem.recipient_user_id == recipient_user_id,
             AttentionItem.status == STATUS_PENDING,
         )
         .order_by(AttentionItem.created_at.desc())
@@ -211,9 +217,8 @@ def list_history(
     db: Session, recipient_user_id: str, limit: int = 100,
 ) -> List[AttentionItem]:
     return (
-        db.query(AttentionItem)
+        _recipient_item_query(db, recipient_user_id)
         .filter(
-            AttentionItem.recipient_user_id == recipient_user_id,
             AttentionItem.status != STATUS_PENDING,
         )
         .order_by(AttentionItem.resolved_at.desc())
@@ -224,9 +229,8 @@ def list_history(
 
 def count_pending(db: Session, recipient_user_id: str) -> int:
     return (
-        db.query(AttentionItem)
+        _recipient_item_query(db, recipient_user_id)
         .filter(
-            AttentionItem.recipient_user_id == recipient_user_id,
             AttentionItem.status == STATUS_PENDING,
         )
         .count()
@@ -235,9 +239,8 @@ def count_pending(db: Session, recipient_user_id: str) -> int:
 
 def count_unread(db: Session, recipient_user_id: str) -> int:
     return (
-        db.query(AttentionItem)
+        _recipient_item_query(db, recipient_user_id)
         .filter(
-            AttentionItem.recipient_user_id == recipient_user_id,
             AttentionItem.status == STATUS_PENDING,
             AttentionItem.read_at.is_(None),
         )
@@ -249,10 +252,9 @@ def set_read_state(
     db: Session, item_id: str, recipient_user_id: str, read: bool,
 ) -> bool:
     item = (
-        db.query(AttentionItem)
+        _recipient_item_query(db, recipient_user_id)
         .filter(
             AttentionItem.id == item_id,
-            AttentionItem.recipient_user_id == recipient_user_id,
         )
         .first()
     )
@@ -263,9 +265,26 @@ def set_read_state(
 
 
 def get_item(
-    db: Session, item_id: str,
+    db: Session, item_id: str, recipient_user_id: str,
 ) -> Optional[AttentionItem]:
-    return db.get(AttentionItem, item_id)
+    return _recipient_item_query(db, recipient_user_id).filter(
+        AttentionItem.id == item_id,
+    ).first()
+
+
+def _recipient_item_query(
+    db: Session, recipient_user_id: str,
+):
+    """Scope inbox reads and mutations to active tenant memberships."""
+    active_membership = exists().where(and_(
+        OrganizationMembership.organization_id == AttentionItem.organization_id,
+        OrganizationMembership.user_id == recipient_user_id,
+        OrganizationMembership.status == "active",
+    ))
+    return db.query(AttentionItem).filter(
+        AttentionItem.recipient_user_id == recipient_user_id,
+        or_(AttentionItem.organization_id.is_(None), active_membership),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +321,7 @@ def resolve_recipients_for_session(db: Session, session) -> List[str]:
         )
         .filter(
             OrganizationMembership.organization_id == session.organization_id,
+            OrganizationMembership.status == "active",
             UserRoleRecord.role == "functional_consultant",
         )
         .all()

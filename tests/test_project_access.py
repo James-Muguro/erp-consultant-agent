@@ -38,7 +38,7 @@ from src.auth.permissions import (
     UserRole,
 )
 from src.auth.project_access import ArtifactType
-from src.db.base import SessionLocal, init_db
+from src.db.base import SessionLocal
 from src.db.models import (
     Organization,
     OrganizationMembership,
@@ -51,12 +51,6 @@ from src.db.models import (
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-@pytest.fixture(scope="module", autouse=True)
-def _ensure_schema():
-    init_db()
-    yield
-
-
 @pytest.fixture
 def db() -> Session:
     session = SessionLocal()
